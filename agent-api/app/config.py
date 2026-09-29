@@ -1,6 +1,7 @@
 from functools import lru_cache
-from pydantic_settings import BaseSettings, SettingsConfigDict
+
 from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -14,11 +15,6 @@ class Settings(BaseSettings):
 
     # The TTL for a job record must comfortably outlive sqs_retention_days
     JOB_INITIAL_TTL_DAYS: int = Field(default=7, alias="JOB_INITIAL_TTL_DAYS")
-
-    ALLOWED_ORIGINS: list[str] = Field(
-        default=[],
-        alias="ALLOWED_ORIGINS",
-    )
 
     model_config = SettingsConfigDict(
         env_file=".env", extra="ignore", env_ignore_empty=True

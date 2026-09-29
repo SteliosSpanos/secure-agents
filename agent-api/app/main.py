@@ -1,14 +1,12 @@
-import uuid
-import re
-from uuid import UUID
 import logging
-from fastapi import FastAPI, HTTPException, status, Depends, Body, Header
-from fastapi.middleware.cors import CORSMiddleware
+import re
+import uuid
+from uuid import UUID
+
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, status
 
 from . import aws_client
-from .config import settings
-from .schemas import UploadResponse, JobStatusResponse
-
+from .schemas import JobStatusResponse, UploadResponse
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -20,15 +18,6 @@ app = FastAPI(
     title="Secure AI Agents API",
     description="Zero-trust Document Processing Pipeline",
     version="1.0.1",
-)
-
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.ALLOWED_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "x-api-key"],
 )
 
 

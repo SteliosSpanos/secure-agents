@@ -1,13 +1,13 @@
-import boto3
-import time
 import logging
 import re
+import time
 from datetime import datetime, timezone
-from botocore.config import Config
-from botocore.exceptions import ClientError, BotoCoreError
-from typing import Optional, Dict
-from .config import settings
 
+import boto3
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+
+from .config import settings
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -60,7 +60,7 @@ def build_object_key(client_id: str, job_id: str, filename: str) -> str:
     return f"{client_id}/uploads/{job_id}/{normalized_name}"
 
 
-def generate_presigned_upload(client_id: str, job_id: str, object_key: str) -> Dict:
+def generate_presigned_upload(client_id: str, job_id: str, object_key: str) -> dict:
     """Generates a secure S3 presigned URL (acts as a ticket)"""
     try:
         response = s3_client.generate_presigned_post(
@@ -99,7 +99,7 @@ def generate_presigned_upload(client_id: str, job_id: str, object_key: str) -> D
         ) from e
 
 
-def get_job_status(client_id: str, job_id: str) -> Optional[Dict]:
+def get_job_status(client_id: str, job_id: str) -> dict | None:
     """Retrieves the status of a specific job, ensuring the client owns it"""
     try:
         response = jobs_table.get_item(Key={"client_id": client_id, "job_id": job_id})

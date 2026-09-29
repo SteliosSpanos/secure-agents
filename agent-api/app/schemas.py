@@ -1,5 +1,4 @@
 from pydantic import BaseModel, Field
-from typing import Optional, Dict
 
 
 class UploadResponse(BaseModel):
@@ -7,7 +6,7 @@ class UploadResponse(BaseModel):
         ..., description="The unique identifier for this processing job"
     )
     upload_url: str = Field(..., description="The secure S3 URL for file upload")
-    required_fields: Dict[str, str] = Field(
+    required_fields: dict[str, str] = Field(
         ..., description="AWS-specific form data for the upload"
     )
     instructions: str = Field(
@@ -21,6 +20,6 @@ class JobStatusResponse(BaseModel):
         ..., description="Current state of the job (PENDING, PROCESSING, COMPLETED)"
     )
     created_at: str
-    result: Optional[str] = Field(
+    result: str | None = Field(
         None, description="Summary of the AI analysis, if finished"
     )
