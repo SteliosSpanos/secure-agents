@@ -4,9 +4,9 @@ import time
 from unittest.mock import patch
 
 import pytest
-from botocore.exceptions import ClientError
 from app import aws_client
 from app.config import settings
+from botocore.exceptions import ClientError
 
 CLIENT_ID = "client-1"
 JOB_ID = "job-1"
