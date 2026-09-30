@@ -14,7 +14,7 @@ os.environ.setdefault("AWS_DEFAULT_REGION", "eu-central-1")
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
 
-import authorizer  # noqa: E402
+import authorizer
 
 
 def _event(headers):
@@ -113,7 +113,16 @@ def test_uses_constant_time_comparison(monkeypatch, fake_table):
         _event({"x-origin-verify": "super-secret-origin-value"}), None
     )
 
-    assert calls == [("super-secret-origin-value", "super-secret-origin-value")]
+    assert calls == [(b"super-secret-origin-value", b"super-secret-origin-value")]
+
+
+def test_non_ascii_origin_header_denied_without_error(fake_table):
+    result = authorizer.lambda_handler(
+        _event({"x-origin-verify": "sécret-välue"}), None
+    )
+
+    assert result == {"isAuthorized": False}
+    fake_table.query.assert_not_called()
 
 
 def test_decimal_active_flag_is_ignored_here(fake_table):

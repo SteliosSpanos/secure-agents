@@ -1,12 +1,12 @@
-import os
 import hashlib
 import hmac
-import boto3
 import logging
-from botocore.exceptions import ClientError, BotoCoreError
-from botocore.config import Config
-from boto3.dynamodb.conditions import Key
+import os
 
+import boto3
+from boto3.dynamodb.conditions import Key
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -34,7 +34,7 @@ def lambda_handler(event, context):
     origin_header = headers.get("x-origin-verify")
 
     if not origin_header or not hmac.compare_digest(
-        origin_header, EXPECTED_ORIGIN_SECRET
+        origin_header.encode("utf-8"), EXPECTED_ORIGIN_SECRET.encode("utf-8")
     ):
         logger.critical(
             "SECURITY ALERT: Request bypassed CloudFront/WAF. Missing or invalid X-Origin-Verify header."
