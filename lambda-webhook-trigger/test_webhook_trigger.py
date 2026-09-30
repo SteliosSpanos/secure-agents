@@ -14,7 +14,7 @@ os.environ.setdefault("AWS_DEFAULT_REGION", "eu-central-1")
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
 
-import webhook_trigger  # noqa: E402
+import webhook_trigger
 
 
 def _completed_record(job_id, seq="100000000000000000001"):
