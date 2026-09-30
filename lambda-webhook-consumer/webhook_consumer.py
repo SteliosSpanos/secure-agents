@@ -1,16 +1,16 @@
-import os
-import json
-import logging
-import urllib.request
+import functools
+import hashlib
+import hmac
 import http.client
 import ipaddress
+import json
+import logging
+import os
 import socket
-import functools
-import hmac
-import hashlib
-import boto3
+import urllib.request
 from urllib.parse import urlparse
-from botocore.exceptions import ClientError, BotoCoreError
+
+import boto3
 from botocore.config import Config
 
 logger = logging.getLogger(__name__)
@@ -21,19 +21,27 @@ class WebhookURLValidationError(Exception):
     pass
 
 
+_DEFINITIVE_DNS_ERRORS = {
+    socket.EAI_NONAME,
+    getattr(socket, "EAI_NODATA", socket.EAI_NONAME),
+}
+
+_NAT64_NETWORK = ipaddress.ip_network("64:ff9b::/96")
+_IPV4_COMPATIBLE_NETWORK = ipaddress.ip_network("::/96")
+_SIIT_NETWORK = ipaddress.ip_network("::ffff:0:0:0/96")
+
+
+class WebhookDeliveryError(Exception):
+    pass
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
-    """HTTPS connection that connects to a pre-validated IP instead of re-resolving the host.
-
-    The Host header and TLS SNI/certificate hostname checking still use
-    ``self.host`` untouched - only the raw TCP connect target is pinned to the
-    IP address that was already validated against SSRF blocklists, closing the
-    DNS-rebinding TOCTOU window between validation and connect.
-    """
+    """HTTPS connection that connects to a pre-validated IP instead of re-resolving the host"""
 
     def __init__(self, *args, pinned_ip=None, **kwargs):
         self._pinned_ip = pinned_ip
@@ -134,6 +142,10 @@ def lambda_handler(event, context):
                 "Successfully notified client %s for job %s.", client_id, job_id
             )
 
+        except WebhookURLValidationError:
+            logger.exception(
+                "Webhook URL rejected for record %s; not retrying.", message_id
+            )
         except Exception:
             logger.exception("Unexpected error processing SQS record: %s.", message_id)
             batch_item_failures.append({"itemIdentifier": message_id})
@@ -143,45 +155,27 @@ def lambda_handler(event, context):
 
 def get_webhook_config(table, client_id):
     """Retrieves the webhook_url for a specific client_id using get_item"""
-    try:
-        response = table.get_item(Key={"client_id": client_id})
-        item = response.get("Item")
+    response = table.get_item(Key={"client_id": client_id})
+    item = response.get("Item")
 
-        if item and item.get("active", False):
-            return {
-                "webhook_url": item.get("webhook_url"),
-                "webhook_secret": item.get("webhook_secret"),
-            }
+    if item and item.get("active", False):
+        return {
+            "webhook_url": item.get("webhook_url"),
+            "webhook_secret": item.get("webhook_secret"),
+        }
 
-        return None
-    except (ClientError, BotoCoreError):
-        logger.exception(
-            "Database error while fetching webhook URL for client %s.", client_id
-        )
-        return None
-    except Exception:
-        logger.exception(
-            "Unexpected error while fetching webhook URL for client %s.", client_id
-        )
-        return None
+    return None
 
 
 def get_job_summary(table, client_id, job_id):
-    """Retrieves the result_summary for a specific job"""
-    try:
-        response = table.get_item(Key={"client_id": client_id, "job_id": job_id})
-        item = response.get("Item")
+    """Retrieves the result_summary for a specific job. AWS errors propagate."""
+    response = table.get_item(Key={"client_id": client_id, "job_id": job_id})
+    item = response.get("Item")
 
-        if item:
-            return item.get("result_summary", "No summary available")
+    if item:
+        return item.get("result_summary", "No summary available")
 
-        return None
-    except (ClientError, BotoCoreError):
-        logger.exception("Database error while fetching summary for job %s.", job_id)
-        return None
-    except Exception:
-        logger.exception("Unexpected error while fetching summary for job %s.", job_id)
-        return None
+    return None
 
 
 def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -189,22 +183,17 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_reserved
+        not ip.is_global
         or ip.is_multicast
-        or ip.is_unspecified
+        or ip in _NAT64_NETWORK
+        or ip in _IPV4_COMPATIBLE_NETWORK
+        or ip in _SIIT_NETWORK
     )
 
 
 def _validate_webhook_url(url: str) -> str:
-    """Validates a client-configured webhook URL before it is called, to block SSRF against internal infrastructure.
-
-    Returns the validated IP address to pin the outgoing connection to, so the
-    connection cannot be re-resolved to a different (potentially internal)
-    address after validation (DNS rebinding).
-    """
+    """Validates a client-configured webhook URL before it is called, to block SSRF against internal infrastructure"""
+    
     parsed = urlparse(url)
     if parsed.scheme != "https":
         raise WebhookURLValidationError(f"Webhook URL must use https: {url}")
@@ -228,6 +217,8 @@ def _validate_webhook_url(url: str) -> str:
     try:
         resolved = socket.getaddrinfo(hostname, None)
     except socket.gaierror as e:
+        if e.errno not in _DEFINITIVE_DNS_ERRORS:
+            raise
         raise WebhookURLValidationError(
             f"Could not resolve webhook host {hostname}: {e}"
         ) from e
@@ -294,7 +285,7 @@ def send_webhook_notification(url, secret_key, client_id, job_id, summary):
                     status,
                     client_id,
                 )
-                raise Exception(f"Webhook returned status {status}")
+                raise WebhookDeliveryError(f"Webhook returned status {status}")
     except Exception:
         logger.exception("Failed to send webhook to %s.", url)
         raise

@@ -4,10 +4,10 @@ import json
 import os
 import socket
 import sys
-from botocore.exceptions import BotoCoreError, ClientError
 from unittest.mock import MagicMock, patch
 
 import pytest
+from botocore.exceptions import BotoCoreError, ClientError
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("API_KEYS_TABLE", "test-api-keys")
@@ -16,7 +16,7 @@ os.environ.setdefault("AWS_DEFAULT_REGION", "eu-central-1")
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
 
-import webhook_consumer as wc  # noqa: E402
+import webhook_consumer as wc
 
 
 def _addrinfo(*ips):
@@ -42,9 +42,16 @@ def test_rejects_missing_host():
         "192.168.1.1",  # RFC1918
         "0.0.0.0",  # unspecified
         "224.0.0.1",  # multicast
+        "100.64.0.1",  # carrier-grade NAT (not globally routable)
         "::1",  # IPv6 loopback
         "fc00::1",  # IPv6 unique local
         "::ffff:127.0.0.1",  # IPv4-mapped loopback
+        "64:ff9b::7f00:1",  # NAT64-embedded loopback
+        "64:ff9b::a9fe:a9fe",  # NAT64-embedded metadata address
+        "::127.0.0.1",  # IPv4-compatible loopback
+        "::a9fe:a9fe",  # IPv4-compatible metadata address
+        "::ffff:0:7f00:1",  # SIIT-translated loopback
+        "::ffff:0:a9fe:a9fe",  # SIIT-translated metadata address
     ],
 )
 def test_rejects_literal_disallowed_ips(ip):
@@ -57,17 +64,23 @@ def test_accepts_literal_public_ip():
 
 
 def test_rejects_hostname_resolving_to_private_ip():
-    with patch.object(wc.socket, "getaddrinfo", return_value=_addrinfo("10.1.2.3")):
-        with pytest.raises(wc.WebhookURLValidationError):
-            wc._validate_webhook_url("https://internal.example.com/hook")
+    with (
+        patch.object(wc.socket, "getaddrinfo", return_value=_addrinfo("10.1.2.3")),
+        pytest.raises(wc.WebhookURLValidationError),
+    ):
+        wc._validate_webhook_url("https://internal.example.com/hook")
 
 
 def test_rejects_hostname_when_any_resolved_ip_is_disallowed():
-    with patch.object(
-        wc.socket, "getaddrinfo", return_value=_addrinfo("8.8.8.8", "169.254.169.254")
+    with (
+        patch.object(
+            wc.socket,
+            "getaddrinfo",
+            return_value=_addrinfo("8.8.8.8", "169.254.169.254"),
+        ),
+        pytest.raises(wc.WebhookURLValidationError),
     ):
-        with pytest.raises(wc.WebhookURLValidationError):
-            wc._validate_webhook_url("https://mixed.example.com/hook")
+        wc._validate_webhook_url("https://mixed.example.com/hook")
 
 
 def test_accepts_hostname_resolving_to_public_ips():
@@ -78,11 +91,27 @@ def test_accepts_hostname_resolving_to_public_ips():
 
 
 def test_rejects_unresolvable_hostname():
-    with patch.object(
-        wc.socket, "getaddrinfo", side_effect=socket.gaierror("no such host")
+    with (
+        patch.object(
+            wc.socket,
+            "getaddrinfo",
+            side_effect=socket.gaierror(socket.EAI_NONAME, "no such host"),
+        ),
+        pytest.raises(wc.WebhookURLValidationError),
     ):
-        with pytest.raises(wc.WebhookURLValidationError):
-            wc._validate_webhook_url("https://nowhere.example.com/hook")
+        wc._validate_webhook_url("https://nowhere.example.com/hook")
+
+
+def test_transient_dns_failure_propagates_for_retry():
+    with (
+        patch.object(
+            wc.socket,
+            "getaddrinfo",
+            side_effect=socket.gaierror(socket.EAI_AGAIN, "try again"),
+        ),
+        pytest.raises(socket.gaierror),
+    ):
+        wc._validate_webhook_url("https://flaky.example.com/hook")
 
 
 def test_no_redirect_handler_blocks_redirects():
@@ -132,27 +161,30 @@ def test_get_webhook_config_returns_none_when_missing():
     assert wc.get_webhook_config(table, "c1") is None
 
 
-def test_get_webhook_config_swallows_client_error():
+def test_get_webhook_config_raises_client_error():
     table = MagicMock()
     table.get_item.side_effect = ClientError(
         {"Error": {"Code": "InternalServerError", "Message": "boom"}}, "GetItem"
     )
 
-    assert wc.get_webhook_config(table, "c1") is None
+    with pytest.raises(ClientError):
+        wc.get_webhook_config(table, "c1")
 
 
-def test_get_webhook_config_swallows_botocore_error():
+def test_get_webhook_config_raises_botocore_error():
     table = MagicMock()
     table.get_item.side_effect = BotoCoreError()
 
-    assert wc.get_webhook_config(table, "c1") is None
+    with pytest.raises(BotoCoreError):
+        wc.get_webhook_config(table, "c1")
 
 
-def test_get_webhook_config_swallows_generic_exception():
+def test_get_webhook_config_raises_generic_exception():
     table = MagicMock()
     table.get_item.side_effect = RuntimeError("unexpected")
 
-    assert wc.get_webhook_config(table, "c1") is None
+    with pytest.raises(RuntimeError):
+        wc.get_webhook_config(table, "c1")
 
 
 # --- get_job_summary ---
@@ -182,27 +214,30 @@ def test_get_job_summary_returns_none_when_item_absent():
     assert wc.get_job_summary(table, "c1", "j1") is None
 
 
-def test_get_job_summary_swallows_client_error():
+def test_get_job_summary_raises_client_error():
     table = MagicMock()
     table.get_item.side_effect = ClientError(
         {"Error": {"Code": "InternalServerError", "Message": "boom"}}, "GetItem"
     )
 
-    assert wc.get_job_summary(table, "c1", "j1") is None
+    with pytest.raises(ClientError):
+        wc.get_job_summary(table, "c1", "j1")
 
 
-def test_get_job_summary_swallows_botocore_error():
+def test_get_job_summary_raises_botocore_error():
     table = MagicMock()
     table.get_item.side_effect = BotoCoreError()
 
-    assert wc.get_job_summary(table, "c1", "j1") is None
+    with pytest.raises(BotoCoreError):
+        wc.get_job_summary(table, "c1", "j1")
 
 
-def test_get_job_summary_swallows_generic_exception():
+def test_get_job_summary_raises_generic_exception():
     table = MagicMock()
     table.get_item.side_effect = RuntimeError("unexpected")
 
-    assert wc.get_job_summary(table, "c1", "j1") is None
+    with pytest.raises(RuntimeError):
+        wc.get_job_summary(table, "c1", "j1")
 
 
 # --- lambda_handler ---
@@ -331,6 +366,42 @@ def test_lambda_handler_collaborator_exception_yields_batch_item_failure():
     assert result == {"batchItemFailures": [{"itemIdentifier": "m-err"}]}
 
 
+def test_lambda_handler_dynamodb_error_yields_batch_item_failure():
+    event = {"Records": [_record(message_id="m-ddb")]}
+    err = ClientError(
+        {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "x"}},
+        "GetItem",
+    )
+
+    with (
+        patch.object(wc, "get_webhook_config", side_effect=err),
+        patch.object(wc, "send_webhook_notification") as mock_send,
+    ):
+        result = wc.lambda_handler(event, None)
+
+    assert result == {"batchItemFailures": [{"itemIdentifier": "m-ddb"}]}
+    mock_send.assert_not_called()
+
+
+def test_lambda_handler_url_validation_error_is_not_a_batch_failure():
+    event = {"Records": [_record(message_id="m-ssrf")]}
+
+    with (
+        patch.object(
+            wc,
+            "get_webhook_config",
+            return_value={
+                "webhook_url": "https://10.0.0.5/hook",
+                "webhook_secret": "shh",
+            },
+        ),
+        patch.object(wc, "get_job_summary", return_value="a summary"),
+    ):
+        result = wc.lambda_handler(event, None)
+
+    assert result == {"batchItemFailures": []}
+
+
 def test_lambda_handler_multi_record_partial_failure():
     event = {
         "Records": [
@@ -416,19 +487,23 @@ def test_send_webhook_notification_success_sends_correct_signature():
 def test_send_webhook_notification_non_2xx_raises():
     fake_opener = _FakeOpener(response=_FakeHTTPResponse(500))
 
-    with patch.object(wc.urllib.request, "build_opener", return_value=fake_opener):
-        with pytest.raises(Exception):
-            wc.send_webhook_notification(
-                "https://8.8.8.8/hook", "secret123", "c1", "j1", "a summary"
-            )
+    with (
+        patch.object(wc.urllib.request, "build_opener", return_value=fake_opener),
+        pytest.raises(wc.WebhookDeliveryError),
+    ):
+        wc.send_webhook_notification(
+            "https://8.8.8.8/hook", "secret123", "c1", "j1", "a summary"
+        )
 
 
 def test_send_webhook_notification_validation_failure_skips_build_opener():
-    with patch.object(wc.urllib.request, "build_opener") as mock_build_opener:
-        with pytest.raises(wc.WebhookURLValidationError):
-            wc.send_webhook_notification(
-                "https://10.0.0.5/hook", "secret123", "c1", "j1", "a summary"
-            )
+    with (
+        patch.object(wc.urllib.request, "build_opener") as mock_build_opener,
+        pytest.raises(wc.WebhookURLValidationError),
+    ):
+        wc.send_webhook_notification(
+            "https://10.0.0.5/hook", "secret123", "c1", "j1", "a summary"
+        )
 
     mock_build_opener.assert_not_called()
 
@@ -450,11 +525,11 @@ def test_send_webhook_notification_pins_connection_to_validated_ip_dns_rebinding
             "create_connection",
             side_effect=RuntimeError("stop before real network I/O"),
         ) as mock_create_connection,
+        pytest.raises(RuntimeError),
     ):
-        with pytest.raises(RuntimeError):
-            wc.send_webhook_notification(
-                "https://rebind.example.com/hook", "secret123", "c1", "j1", "a summary"
-            )
+        wc.send_webhook_notification(
+            "https://rebind.example.com/hook", "secret123", "c1", "j1", "a summary"
+        )
 
     mock_getaddrinfo.assert_called_once()
     mock_create_connection.assert_called_once()
