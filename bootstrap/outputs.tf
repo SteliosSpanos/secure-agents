@@ -1,10 +1,10 @@
 output "state_bucket_name" {
   value       = aws_s3_bucket.terraform_state.bucket
-  description = "Paste into backend.tf -> bucket"
+  description = "Use as `bucket` in the backend \"s3\" block of terraform/providers.tf"
 }
 
 output "backend_kms_key_arn" {
   value       = aws_kms_key.terraform_backend.arn
-  description = "Paste into backend.tf -> kms_key_id"
+  description = "Use as `kms_key_id` in the backend \"s3\" block of terraform/providers.tf"
 }
 

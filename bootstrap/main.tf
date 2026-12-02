@@ -1,10 +1,12 @@
 /*
-  Terraform Remote State Backend & Provider Configuration
-  
+  Terraform Remote State Backend
+
   Contents:
   - Remote State Storage: S3 bucket configured for Terraform state tracking, featuring active versioning (90-day noncurrent expiration), strict public access blocks, and a resource policy denying all non-SSL (HTTP) requests.
-  - State Encryption: Dedicated KMS Customer Managed Key (CMK) provisioned specifically to encrypt the Terraform state file at rest, utilizing S3 Bucket Keys.
-  - Core Providers: Defines Terraform version constraints, the AWS provider (~> 6.0), and enforces a global 'Project' tag across all deployed resources.
+  - State Encryption: Dedicated KMS Customer Managed Key (CMK) for the Terraform state at rest, utilizing S3 Bucket Keys. It is the bucket's default encryption key, and the main stack's backend block must also name it in 'kms_key_id': with 'encrypt = true' alone the S3 backend requests SSE-S3 (AES256), which overrides the bucket default.
+  - Deletion Protection: Both the state bucket and the KMS key set 'prevent_destroy'.
+
+  Provider and version constraints live in providers.tf. This stack keeps its own state locally (see README.md).
 */
 
 data "aws_caller_identity" "current" {}
@@ -29,6 +31,11 @@ resource "aws_kms_key" "terraform_backend" {
   deletion_window_in_days = 30
   enable_key_rotation     = true
   policy                  = data.aws_iam_policy_document.terraform_backend_kms_policy.json
+
+  // Losing this key makes every state object encrypted with it unreadable
+  lifecycle {
+    prevent_destroy = true
+  }
 
   tags = {
     Name = "${var.project_name}-terraform-backend-kms-key"
