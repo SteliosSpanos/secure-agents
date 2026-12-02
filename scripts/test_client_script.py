@@ -75,7 +75,7 @@ def test_validate_webhook_url_rejects(url):
 
 
 @pytest.mark.parametrize(
-    "url", [WEBHOOK, "https://hooks.zapier.com/hooks/catch/1/abc", "https://8.8.8.8/x"]
+    "url", [WEBHOOK, "https://api.example.com/hooks/catch", "https://8.8.8.8/x"]
 )
 def test_validate_webhook_url_accepts(url):
     cs.validate_webhook_url(url)
