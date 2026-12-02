@@ -6,8 +6,8 @@ Creates the remote state backend used by the main stack in `terraform/`. Apply i
 
 | Resource        | Name                                           | Notes                                                                                                                                    |
 | --------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| S3 bucket       | `<project_name>-terraform-state-<account_id>`  | Versioned (noncurrent versions expire after 90 days), public access blocked, non-TLS requests denied, `prevent_destroy`                  |
-| KMS key + alias | `alias/<project_name>-terraform-backend`       | Rotation enabled, 30-day deletion window, `prevent_destroy`. The key policy delegates access to IAM in the account                       |
+| S3 bucket       | `<project_name>-terraform-state-<account_id>`  | Versioned (noncurrent versions expire after 90 days), public access blocked, non-TLS requests denied, `force_destroy = true`                  |
+| KMS key + alias | `alias/<project_name>-terraform-backend`       | Rotation enabled, 30-day deletion window. The key policy delegates access to IAM in the account                       |
 
 State locking uses the S3 backend's native lock file (`use_lockfile = true`); there is no DynamoDB lock table.
 
@@ -76,4 +76,6 @@ Run `terraform plan` afterwards and review it before applying anything.
 
 ## Destroying
 
-The bucket and the key both set `prevent_destroy`, so `terraform destroy` fails until those lifecycle blocks are removed by hand. Destroy the main stack first. Deleting the key makes every state version encrypted with it unreadable.
+While the project is being built, `terraform destroy` works on this stack: the bucket sets `force_destroy = true`, so all state versions are deleted with it, and the KMS key is scheduled for deletion after 30 days. Destroy the main stack first, otherwise its resources are left running with no state.
+
+Before storing state you cannot afford to lose, set `force_destroy = false` and uncomment the `prevent_destroy` blocks on the bucket and the key in `main.tf`.
