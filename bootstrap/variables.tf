@@ -11,6 +11,6 @@ variable "region" {
 
 variable "project_name" {
   type        = string
-  description = "Project name prefix (must match the main stack variable)"
+  description = "Prefix for the state bucket and KMS key. Intentionally independent of the main stack project_name: changing it replaces the state bucket, which is protected by prevent_destroy."
   default     = "secure-agents"
 }
