@@ -1,5 +1,11 @@
 from pydantic import BaseModel, Field
 
+MAX_FILENAME_LENGTH = 255
+
+
+class UploadRequest(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=MAX_FILENAME_LENGTH)
+
 
 class UploadResponse(BaseModel):
     job_id: str = Field(
@@ -17,7 +23,8 @@ class UploadResponse(BaseModel):
 class JobStatusResponse(BaseModel):
     job_id: str
     status: str = Field(
-        ..., description="Current state of the job (PENDING, PROCESSING, COMPLETED)"
+        ...,
+        description="Current state of the job (PENDING_UPLOAD, PROCESSING, COMPLETED, FAILED)",
     )
     created_at: str
     result: str | None = Field(

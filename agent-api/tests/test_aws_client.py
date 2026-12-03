@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 from app import aws_client
 from app.config import settings
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 CLIENT_ID = "client-1"
 JOB_ID = "job-1"
@@ -121,3 +121,65 @@ def test_generate_presigned_upload_raises_aws_storage_error_on_client_error():
             aws_client.generate_presigned_upload(
                 CLIENT_ID, JOB_ID, f"{CLIENT_ID}/uploads/{JOB_ID}/report.pdf"
             )
+
+
+def test_build_object_key_overlong_key_raises_user_input_error():
+    with pytest.raises(aws_client.UserInputError, match="too long"):
+        aws_client.build_object_key(CLIENT_ID, JOB_ID, "a" * 1100 + ".pdf")
+
+
+def test_build_object_key_filename_log_is_escaped(caplog):
+    with pytest.raises(aws_client.UserInputError):
+        aws_client.build_object_key(CLIENT_ID, JOB_ID, "evil\nINJECTED.txt")
+
+    assert "evil\nINJECTED" not in caplog.text
+    assert "evil\\nINJECTED" in caplog.text
+
+
+def _client_error(code):
+    return ClientError({"Error": {"Code": code, "Message": "boom"}}, "Operation")
+
+
+@pytest.mark.parametrize(
+    "error,expected",
+    [
+        (_client_error("AccessDenied"), aws_client.AWSDatabaseError),
+        (BotoCoreError(), aws_client.AWSDatabaseError),
+        (ValueError("boom"), RuntimeError),
+    ],
+)
+def test_get_job_status_error_mapping(error, expected):
+    with patch.object(aws_client, "jobs_table") as mock_table:
+        mock_table.get_item.side_effect = error
+
+        with pytest.raises(expected):
+            aws_client.get_job_status(CLIENT_ID, JOB_ID)
+
+
+@pytest.mark.parametrize(
+    "error,expected,message",
+    [
+        (
+            _client_error("ConditionalCheckFailedException"),
+            aws_client.AWSDatabaseError,
+            "collision",
+        ),
+        (_client_error("AccessDenied"), aws_client.AWSDatabaseError, "Failed to"),
+        (BotoCoreError(), aws_client.AWSDatabaseError, "AWS service error"),
+        (ValueError("boom"), RuntimeError, "unexpected"),
+    ],
+)
+def test_init_job_record_error_mapping(error, expected, message):
+    with patch.object(aws_client, "jobs_table") as mock_table:
+        mock_table.put_item.side_effect = error
+
+        with pytest.raises(expected, match=message):
+            aws_client.init_job_record(CLIENT_ID, JOB_ID, "key.pdf")
+
+
+def test_generate_presigned_upload_wraps_unexpected_error():
+    with patch.object(aws_client, "s3_client") as mock_s3:
+        mock_s3.generate_presigned_post.side_effect = ValueError("boom")
+
+        with pytest.raises(RuntimeError, match="unexpected"):
+            aws_client.generate_presigned_upload(CLIENT_ID, JOB_ID, "key.pdf")
