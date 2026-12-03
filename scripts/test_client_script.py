@@ -66,6 +66,9 @@ def test_is_valid_client_id(client_id, ok):
         "https://hooks.example.com/a b",
         "https://hooks.example.com/a\tb",
         "https://hooks.example.com/é",
+        "https://hooks.example.com\\x",
+        "https://hooks.example.com/a\\b",
+        "https://hooks.example.com/a\x7fb",
         "https://example.com/" + "a" * 2048,
     ],
 )

@@ -64,14 +64,12 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 def validate_webhook_url(url: str) -> None:
     """Early, offline sanity check so operators learn about a bad URL now rather than
-    from silently dropped deliveries later. No DNS lookup is done here."""
+    from deliveries that are dropped, logged and alarmed. No DNS lookup is done here."""
     if len(url) > WEBHOOK_URL_MAX_LENGTH:
         raise ValueError(f"webhook URL longer than {WEBHOOK_URL_MAX_LENGTH} characters")
-    if not url.isascii() or any(
-        ch.isspace() or ord(ch) < 0x21 or ord(ch) == 0x7F for ch in url
-    ):
+    if not all("!" <= ch <= "~" and ch != "\\" for ch in url):
         raise ValueError(
-            "webhook URL contains whitespace, control or non-ASCII characters"
+            "webhook URL contains a backslash, whitespace, control or non-ASCII characters"
         )
     try:
         parts = urlsplit(url)
