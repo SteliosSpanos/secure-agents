@@ -12,9 +12,9 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
 aws_config = Config(
-    retries={"max_attempts": 3, "mode": "standard"},
-    connect_timeout=2,
-    read_timeout=10,
+    retries={"total_max_attempts": 2, "mode": "standard"}, # Standardized retry rules with exponential backoff + jitter
+    connect_timeout=1,
+    read_timeout=2,
 )
 
 
@@ -30,11 +30,33 @@ api_keys_table = dynamodb.Table(TABLE_NAME)
 
 def lambda_handler(event, context):
     """Verifies the API key before the request hits the ALB"""
+    try:
+        return _authorize(event)
+    except Exception:
+        # An escaped exception becomes a 500 from API Gateway rather than a clean deny
+        logger.exception("Unexpected error in authorizer.")
+        return {"isAuthorized": False}
+
+
+def _authorize(event):
     headers = event.get("headers", {})
+    if not isinstance(headers, dict):
+        logger.warning("Request headers are not a mapping.")
+        return {"isAuthorized": False}
+
     origin_header = headers.get("x-origin-verify")
 
-    if not origin_header or not hmac.compare_digest(
-        origin_header.encode("utf-8"), EXPECTED_ORIGIN_SECRET.encode("utf-8")
+    if not origin_header or not isinstance(origin_header, str):
+        logger.critical(
+            "SECURITY ALERT: Request bypassed CloudFront/WAF. Missing or invalid X-Origin-Verify header."
+        )
+        return {"isAuthorized": False}
+
+    # surrogatepass: a lone surrogate (e.g. "\ud800") makes strict utf-8 encoding
+    # raise, which would otherwise surface as a 500 instead of a deny.
+    if not hmac.compare_digest(
+        origin_header.encode("utf-8", "surrogatepass"),
+        EXPECTED_ORIGIN_SECRET.encode("utf-8"),
     ):
         logger.critical(
             "SECURITY ALERT: Request bypassed CloudFront/WAF. Missing or invalid X-Origin-Verify header."
@@ -43,11 +65,12 @@ def lambda_handler(event, context):
 
     api_key = headers.get("x-api-key")
 
-    if not api_key:
+    if not api_key or not isinstance(api_key, str):
         logger.warning("Request missing x-api-key header.")
         return {"isAuthorized": False}
 
-    hashed_key = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+    # surrogatepass for the same reason as the origin header above.
+    hashed_key = hashlib.sha256(api_key.encode("utf-8", "surrogatepass")).hexdigest()
 
     try:
         response = api_keys_table.query(
@@ -64,7 +87,7 @@ def lambda_handler(event, context):
         item = items[0]
         is_active = item.get("active", False)
 
-        if is_active:
+        if is_active is True:
             client_id = item.get("client_id", "unknown_client")
             logger.info("Authorized client: %s.", client_id)
 
@@ -74,7 +97,4 @@ def lambda_handler(event, context):
         return {"isAuthorized": False}
     except (ClientError, BotoCoreError):
         logger.exception("AWS Infrastructure error occurred during authorization.")
-        return {"isAuthorized": False}
-    except Exception:
-        logger.exception("Unexpected internal Python error.")
         return {"isAuthorized": False}
