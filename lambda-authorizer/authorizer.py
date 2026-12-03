@@ -12,7 +12,10 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
 aws_config = Config(
-    retries={"total_max_attempts": 2, "mode": "standard"}, # Standardized retry rules with exponential backoff + jitter
+    retries={
+        "total_max_attempts": 2,
+        "mode": "standard",
+    },  # Standardized retry rules with exponential backoff + jitter
     connect_timeout=1,
     read_timeout=2,
 )
