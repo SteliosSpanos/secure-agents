@@ -1,6 +1,7 @@
 from functools import lru_cache
-from pydantic_settings import BaseSettings, SettingsConfigDict
+
 from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -9,7 +10,7 @@ class Settings(BaseSettings):
     JOBS_TABLE_NAME: str = Field(..., alias="DYNAMODB_JOBS_TABLE")
 
     BEDROCK_MODEL_ID: str = Field(
-        default="eu.anthropic.claude-3-haiku-20240307-v1:0",
+        default="eu.anthropic.claude-haiku-4-5-20251001-v1:0",
         alias="BEDROCK_MODEL_ID",
     )
 
@@ -20,6 +21,9 @@ class Settings(BaseSettings):
     VISIBILITY_TIMEOUT_SECONDS: int = Field(
         default=600, alias="VISIBILITY_TIMEOUT_SECONDS"
     )
+
+    # Must match maxReceiveCount on the SQS redrive policy
+    MAX_RECEIVE_COUNT: int = Field(default=3, alias="MAX_RECEIVE_COUNT")
 
     PDF_EXTRACTION_TIMEOUT_SECONDS: int = Field(
         default=60, alias="PDF_EXTRACTION_TIMEOUT_SECONDS"

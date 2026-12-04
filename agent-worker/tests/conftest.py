@@ -23,7 +23,7 @@ from moto import mock_aws
 def mock_jobs_table():
     """Spins up an in-memory DynamoDB table shaped like terraform/dynamodb.tf's
     Jobs table (client_id HASH, job_id RANGE), so ConditionExpression logic in
-    app.main is evaluated by a real DynamoDB engine instead of mocked out."""
+    app.locking is evaluated by a real DynamoDB engine instead of mocked out."""
     with mock_aws():
         resource = boto3.resource("dynamodb", region_name="eu-central-1")
         table = resource.create_table(

@@ -1,10 +1,13 @@
 import io
+import tempfile
 import time
 from unittest.mock import patch
 
 import pytest
-from app import main as worker
+from botocore.exceptions import ClientError
 from pypdf import PdfWriter
+
+from app import aws_clients, pdf_extraction
 
 
 def _serve_bytes(data: bytes):
@@ -20,10 +23,10 @@ def _serve_bytes(data: bytes):
 def _extract(data: bytes) -> str:
     fake_head, fake_download = _serve_bytes(data)
     with (
-        patch.object(worker.s3, "head_object", side_effect=fake_head),
-        patch.object(worker.s3, "download_fileobj", side_effect=fake_download),
+        patch.object(aws_clients.s3, "head_object", side_effect=fake_head),
+        patch.object(aws_clients.s3, "download_fileobj", side_effect=fake_download),
     ):
-        return worker.extract_text_from_s3_pdf("test-bucket", "doc.pdf")
+        return pdf_extraction.extract_text_from_s3_pdf("test-bucket", "doc.pdf")
 
 
 def _blank_pdf_bytes(num_pages: int = 1, password: str | None = None) -> bytes:
@@ -48,14 +51,14 @@ def test_valid_pdf_extracts_without_error():
 def test_encrypted_pdf_is_rejected():
     data = _blank_pdf_bytes(num_pages=1, password="secret")
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="password protected or encrypted"):
         _extract(data)
 
 
 def test_zero_page_pdf_is_rejected():
     data = _blank_pdf_bytes(num_pages=0)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="empty or contains no readable pages"):
         _extract(data)
 
 
@@ -80,19 +83,117 @@ class _SlowPdfReader:
 
 
 def test_extraction_timeout_interrupts_slow_parsing(monkeypatch):
-    monkeypatch.setattr(worker.settings, "PDF_EXTRACTION_TIMEOUT_SECONDS", 1)
-    monkeypatch.setattr(worker, "PdfReader", _SlowPdfReader)
+    monkeypatch.setattr(pdf_extraction.settings, "PDF_EXTRACTION_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(pdf_extraction, "PdfReader", _SlowPdfReader)
 
     fake_head, fake_download = _serve_bytes(b"%PDF-1.4 fake content")
 
     start = time.time()
     with (
-        patch.object(worker.s3, "head_object", side_effect=fake_head),
-        patch.object(worker.s3, "download_fileobj", side_effect=fake_download),
+        patch.object(aws_clients.s3, "head_object", side_effect=fake_head),
+        patch.object(aws_clients.s3, "download_fileobj", side_effect=fake_download),
         pytest.raises(ValueError, match="time limit"),
     ):
-        worker.extract_text_from_s3_pdf("test-bucket", "slow.pdf")
+        pdf_extraction.extract_text_from_s3_pdf("test-bucket", "slow.pdf")
     elapsed = time.time() - start
 
     # The alarm should fire at ~1s, well before the page's 5s sleep completes.
     assert elapsed < 4
+
+
+class _SwallowingPage:
+    """Mimics pypdf's many `except Exception` sites eating the one-shot alarm."""
+
+    def extract_text(self):
+        try:
+            time.sleep(5)
+        except Exception:  # noqa: BLE001
+            return ""
+        return "text"
+
+
+class _SwallowingPdfReader:
+    def __init__(self, path):
+        self.is_encrypted = False
+        self.pages = [_SwallowingPage()]
+
+
+def _run_with_reader(monkeypatch, reader_cls, data=b"%PDF-1.4 fake"):
+    monkeypatch.setattr(pdf_extraction.settings, "PDF_EXTRACTION_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(pdf_extraction, "PdfReader", reader_cls)
+    fake_head, fake_download = _serve_bytes(data)
+    with (
+        patch.object(aws_clients.s3, "head_object", side_effect=fake_head),
+        patch.object(aws_clients.s3, "download_fileobj", side_effect=fake_download),
+    ):
+        return pdf_extraction.extract_text_from_s3_pdf("test-bucket", "doc.pdf")
+
+
+def test_timeout_is_not_swallowed_by_except_exception_in_parser(monkeypatch):
+    start = time.time()
+    with pytest.raises(ValueError, match="time limit"):
+        _run_with_reader(monkeypatch, _SwallowingPdfReader)
+
+    assert time.time() - start < 4
+
+
+def test_sigalrm_handler_is_restored_after_success_and_timeout(monkeypatch):
+    import signal
+
+    def sentinel(signum, frame):
+        pass
+
+    previous = signal.signal(signal.SIGALRM, sentinel)
+    try:
+        with pytest.raises(ValueError, match="time limit"):
+            _run_with_reader(monkeypatch, _SwallowingPdfReader)
+        assert signal.getsignal(signal.SIGALRM) is sentinel
+
+        class _QuickReader:
+            def __init__(self, path):
+                self.is_encrypted = False
+                self.pages = []
+
+        with pytest.raises(ValueError, match="no readable pages"):
+            _run_with_reader(monkeypatch, _QuickReader)
+        assert signal.getsignal(signal.SIGALRM) is sentinel
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+
+
+def test_alarm_is_cancelled_before_pdf_read_error_is_logged(monkeypatch):
+    import signal
+
+    from pypdf.errors import PdfReadError
+
+    class _BadReader:
+        def __init__(self, path):
+            raise PdfReadError("broken")
+
+    remaining_at_log = []
+    real_exception = pdf_extraction.logger.exception
+
+    def spy(*args, **kwargs):
+        remaining_at_log.append(signal.alarm(0))
+        return real_exception(*args, **kwargs)
+
+    monkeypatch.setattr(pdf_extraction.logger, "exception", spy)
+
+    with pytest.raises(ValueError, match="corrupted"):
+        _run_with_reader(monkeypatch, _BadReader)
+
+    assert remaining_at_log == [0]
+
+
+def test_temp_file_is_removed_when_download_fails(monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    error = ClientError({"Error": {"Code": "500"}}, "GetObject")
+
+    with (
+        patch.object(aws_clients.s3, "head_object", return_value={"ContentLength": 1}),
+        patch.object(aws_clients.s3, "download_fileobj", side_effect=error),
+        pytest.raises(ClientError),
+    ):
+        pdf_extraction.extract_text_from_s3_pdf("test-bucket", "doc.pdf")
+
+    assert list(tmp_path.iterdir()) == []

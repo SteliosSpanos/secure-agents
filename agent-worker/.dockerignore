@@ -9,3 +9,8 @@ __pycache__/
 Dockerfile
 .dockerignore
 README.md
+tests/
+.coverage
+coverage.xml
+.pytest_cache/
+.ruff_cache/
