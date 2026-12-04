@@ -2,12 +2,14 @@
   Operational Monitoring, Logging & Alarms Dashboard
   
   Contents:
-  - Centralized Logging: Provisions distinct, KMS-encrypted CloudWatch log groups for VPC Flow Logs, ECS Tasks (API & Worker), Lambdas (Authorizer, Trigger, Consumer), WAF, API Gateway, and EC2 Instances (Jump Box & NAT).
-  - Alerting System: Deploys an SNS topic (with email subscription) for security and operational alerts, secured by a custom KMS key.
-  - High-Resolution Alarms: Rapid SQS queue checks to completely eliminate cold delays.
-  - Compute & API Alarms: Monitors worker capacity limits, ALB 5XX error rates, high API response latency (> 1s), NAT instance health check failures, and webhook Lambda errors.
-  - Threat Detection: A log metric filter/alarm on the Lambda Authorizer's logs fires when a request bypasses CloudFront/WAF (missing or invalid X-Origin-Verify header).
-  - Central Dashboard: Creates a unified CloudWatch dashboard to visualize real-time API traffic, error rates, and queue backlogs.
+  - Centralized Logging: Provisions distinct, KMS-encrypted CloudWatch log groups for VPC Flow Logs, ECS Tasks (API & Worker), Lambdas (Authorizer, Trigger, Consumer), WAF, API Gateway, and EC2 Instances (Jump Box & NAT), plus the VPC flow log itself (REJECT traffic only).
+  - Alerting System: Deploys an SNS topic (with email subscription) for security and operational alerts, encrypted with the shared KMS key.
+  - Scaling Alarms: 60-second SQS alarms drive worker scale-up (visible messages) and scale-down (visible + in-flight messages).
+  - Queue Alarms: Agent, webhook and jobs-stream DLQs, and the age of the oldest work-queue message (> 20 mins).
+  - Compute & API Alarms: Monitors worker max capacity, ALB healthy target count, target and ALB-generated 5XX errors, high API response latency (> 1s), NAT instance status check failures, webhook consumer Lambda errors, and webhook trigger Lambda errors and stream iterator age.
+  - Dropped Webhooks: A log metric filter/alarm on the Webhook Consumer's logs fires when a delivery is permanently refused and dropped without reaching the DLQ.
+  - Threat Detection: A log metric filter/alarm on the Lambda Authorizer's logs fires when a request carrying both identity-source headers has a wrong X-Origin-Verify value (CloudFront/WAF bypass).
+  - Central Dashboard: Creates a unified CloudWatch dashboard to visualize API traffic, 5XX errors, and queue backlogs.
 */
 
 // VPC Flow Logs
@@ -70,7 +72,9 @@ resource "aws_cloudwatch_log_group" "authorizer_logs" {
   }
 }
 
-// Detects requests that reached the authorizer without a valid X-Origin-Verify
+// Detects requests carrying both identity-source headers but a wrong X-Origin-Verify
+// value. Requests missing either header get a 401 from API Gateway without invoking
+// the Lambda, so they are not counted.
 resource "aws_cloudwatch_log_metric_filter" "authorizer_bypass" {
   name           = "${var.project_name}-authorizer-bypass"
   log_group_name = aws_cloudwatch_log_group.authorizer_logs.name
@@ -94,7 +98,7 @@ resource "aws_cloudwatch_metric_alarm" "authorizer_bypass" {
   statistic           = "Sum"
   threshold           = 1
   treat_missing_data  = "notBreaching"
-  alarm_description   = "Fires when a request reaches the authorizer without a valid X-Origin-Verify header, indicating a CloudFront/WAF bypass attempt."
+  alarm_description   = "Fires when a request with both identity-source headers carries a wrong X-Origin-Verify value, indicating a CloudFront/WAF bypass attempt. Requests missing either header get a 401 from API Gateway without invoking the authorizer and are not counted."
 
   alarm_actions = [aws_sns_topic.alerts.arn]
 }
@@ -121,6 +125,35 @@ resource "aws_cloudwatch_log_group" "webhook_consumer_logs" {
   tags = {
     Name = "${var.project_name}-webhook-consumer-logs"
   }
+}
+
+// Permanently failed deliveries (invalid URL or rejected by the receiver) are not retried, so they never reach the DLQ
+resource "aws_cloudwatch_log_metric_filter" "webhook_delivery_dropped" {
+  name           = "${var.project_name}-webhook-delivery-dropped"
+  log_group_name = aws_cloudwatch_log_group.webhook_consumer_logs.name
+  pattern        = "{ $.message = \"WEBHOOK_DELIVERY_DROPPED*\" }"
+
+  metric_transformation {
+    name      = "WebhookDeliveriesDropped"
+    namespace = "${var.project_name}/Webhooks"
+    value     = "1"
+    unit      = "Count"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "webhook_delivery_dropped" {
+  alarm_name          = "${var.project_name}-webhook-delivery-dropped-alarm"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  metric_name         = "WebhookDeliveriesDropped"
+  namespace           = "${var.project_name}/Webhooks"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_description   = "Fires when a webhook delivery is dropped without retry because the URL failed validation or the receiver permanently rejected it"
+
+  alarm_actions = [aws_sns_topic.alerts.arn]
 }
 
 // WAF Logs (must be in us-east-1 for Cloudfront and name must start with aws-waf-logs-)
@@ -303,7 +336,7 @@ resource "aws_cloudwatch_metric_alarm" "webhook_dlq_not_empty" {
   period              = 300
   statistic           = "Maximum"
   threshold           = 1
-  alarm_description   = "Fires when webhook delivery fails permanently"
+  alarm_description   = "Fires when a webhook message exhausted its 3 receives on transient failures and was redriven to the DLQ"
 
   dimensions = {
     QueueName = aws_sqs_queue.webhook_dlq.name
@@ -339,7 +372,7 @@ resource "aws_cloudwatch_metric_alarm" "worker_at_max_capacity" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   evaluation_periods  = 2
   metric_name         = "RunningTaskCount"
-  namespace           = "AWS/ContainerInsights"
+  namespace           = "ECS/ContainerInsights"
   period              = 60
   statistic           = "Average"
   threshold           = local.worker_max_capacity
@@ -386,6 +419,49 @@ resource "aws_cloudwatch_metric_alarm" "alb_high_5xx" {
   statistic           = "Sum"
   threshold           = 5
   alarm_description   = "High 5XX error rate from FastAPI containers"
+
+  dimensions = {
+    LoadBalancer = aws_lb.api_lb.arn_suffix
+  }
+
+  alarm_actions = [aws_sns_topic.alerts.arn]
+}
+
+// ALB Unhealthy Targets
+
+resource "aws_cloudwatch_metric_alarm" "alb_no_healthy_hosts" {
+  alarm_name          = "${var.project_name}-alb-no-healthy-hosts"
+  comparison_operator = "LessThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "HealthyHostCount"
+  namespace           = "AWS/ApplicationELB"
+  period              = 60
+  statistic           = "Minimum"
+  threshold           = 1
+  treat_missing_data  = "breaching"
+  alarm_description   = "No healthy API targets behind the internal ALB"
+
+  dimensions = {
+    LoadBalancer = aws_lb.api_lb.arn_suffix
+    TargetGroup  = aws_lb_target_group.api_tg.arn_suffix
+  }
+
+  alarm_actions = [aws_sns_topic.alerts.arn]
+}
+
+// ALB-Generated 5XX Errors
+
+resource "aws_cloudwatch_metric_alarm" "alb_elb_5xx" {
+  alarm_name          = "${var.project_name}-alb-elb-5xx"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "HTTPCode_ELB_5XX_Count"
+  namespace           = "AWS/ApplicationELB"
+  period              = 60
+  statistic           = "Sum"
+  threshold           = 5
+  treat_missing_data  = "notBreaching"
+  alarm_description   = "High rate of 5XX errors generated by the ALB itself rather than the FastAPI containers"
 
   dimensions = {
     LoadBalancer = aws_lb.api_lb.arn_suffix
@@ -450,6 +526,48 @@ resource "aws_cloudwatch_metric_alarm" "webhook_lambda_failures" {
 
   dimensions = {
     FunctionName = "${var.project_name}-webhook-consumer"
+  }
+
+  alarm_actions = [aws_sns_topic.alerts.arn]
+}
+
+// Webhook Trigger Lambda Failures
+
+resource "aws_cloudwatch_metric_alarm" "webhook_trigger_errors" {
+  alarm_name          = "${var.project_name}-webhook-trigger-errors"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "Errors"
+  namespace           = "AWS/Lambda"
+  period              = 60
+  statistic           = "Sum"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_description   = "Webhook trigger Lambda invocation failed (crash, timeout or unhandled error)"
+
+  dimensions = {
+    FunctionName = "${var.project_name}-webhook-trigger"
+  }
+
+  alarm_actions = [aws_sns_topic.alerts.arn]
+}
+
+// Webhook Trigger Stream Lag
+
+resource "aws_cloudwatch_metric_alarm" "webhook_trigger_iterator_age" {
+  alarm_name          = "${var.project_name}-webhook-trigger-iterator-age"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "IteratorAge"
+  namespace           = "AWS/Lambda"
+  period              = 60
+  statistic           = "Maximum"
+  threshold           = 300000
+  treat_missing_data  = "notBreaching"
+  alarm_description   = "Webhook trigger is more than 5 mins behind the jobs stream. Records expire after 24h"
+
+  dimensions = {
+    FunctionName = "${var.project_name}-webhook-trigger"
   }
 
   alarm_actions = [aws_sns_topic.alerts.arn]
