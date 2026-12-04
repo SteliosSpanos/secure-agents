@@ -1,3 +1,13 @@
+/*
+  Input Variables
+  
+  Contents:
+  - Account & Alerts: CLI profile, region, project name, and the required alert email.
+  - Networking: VPC and subnet CIDRs, and the S3 CORS origins.
+  - Workload: SQS retention, Bedrock model id, image tag, and log retention.
+  - Access: SSH public key path, instance types, and extra admin principal ARNs for the DynamoDB tables.
+*/
+
 variable "profile" {
   type        = string
   default     = null
@@ -12,7 +22,6 @@ variable "region" {
 
 variable "email" {
   type        = string
-  default     = null
   description = "Email for alerts"
 }
 
@@ -66,7 +75,7 @@ variable "sqs_dlq_retention_days" {
 
 variable "bedrock_model_id" {
   type        = string
-  default     = "eu.anthropic.claude-3-haiku-20240307-v1:0"
+  default     = "eu.anthropic.claude-haiku-4-5-20251001-v1:0"
   description = "Bedrock foundation model ID"
 }
 
@@ -87,7 +96,7 @@ variable "allowed_origins" {
   default = [
     "https://d90xnc0ve8xm0.cloudfront.net"
   ]
-  description = "Allowed origins for CORS. Local development must override this explicitly (e.g. via terraform.tfvars) to include http://localhost:3000 - it is not a shipped default. Also drives the S3 bucket CORS rule at s3.tf:57, not just the API's ALLOWED_ORIGINS env var."
+  description = "Origins allowed by the S3 bucket CORS rule"
 }
 
 variable "public_key_path" {
