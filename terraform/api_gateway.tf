@@ -2,11 +2,11 @@
   API Gateway, VPC Link & Custom Lambda Authorizer
   
   Contents:
-  - Public HTTP API: Configured with a catch-all "dumb pipe" route, rate limiting, and detailed access logging.
-  - VPC Link & Integration: Securely proxies traffic to the internal ALB and injects the 'x-client-id' header returned by the authorizer.
-  - Lambda Authorizer: Verifies API keys and a custom origin secret. Runs securely inside private subnets and explicitly depends on the main API Keys DynamoDB table.
+  - Public HTTP API: Configured with a catch-all "dumb pipe" route, rate limiting, and access logging built from '$context' variables only. The viewer address is logged from the authorizer context.
+  - VPC Link & Integration: Proxies traffic to the internal ALB and injects the 'x-client-id' header returned by the authorizer.
+  - Lambda Authorizer: Verifies API keys and a custom origin secret, and returns the client id and viewer address. Runs inside private subnets and is created after its log group, IAM policy and VPC access attachment.
   - Identity Sources: API Gateway requires 'x-api-key' and 'x-origin-verify' headers to be present before invoking the Lambda, preventing unnecessary invocations.
-  - Lambda Automation & Permissions: Automatically zips the local Python code for deployment and explicitly grants API Gateway invocation rights.
+  - Lambda Automation & Permissions: Zips the local Python code for deployment and explicitly grants API Gateway invocation rights.
 */
 
 // VPC Link
@@ -72,8 +72,7 @@ resource "aws_apigatewayv2_stage" "default_stage" {
     format = jsonencode({
       requestId     = "$context.requestId"
       edgeIp        = "$context.identity.sourceIp"
-      forwardedIp   = "$request.header.x-forwarded-for"
-      trueViewer    = "$request.header.CloudFront-Viewer-Address"
+      trueViewer    = "$context.authorizer.viewer_address" // HTTP API access logs can't read request headers. Empty on rejected (401/403) requests
       httpMethod    = "$context.httpMethod"
       status        = "$context.status"
       authorizer_id = "$context.authorizer.client_id"
@@ -88,8 +87,8 @@ resource "aws_apigatewayv2_stage" "default_stage" {
 
 data "archive_file" "authorizer_zip" {
   type        = "zip"
-  source_file = "../lambda-authorizer/authorizer.py"
-  output_path = "authorizer.zip"
+  source_file = "${path.module}/../lambda-authorizer/authorizer.py"
+  output_path = "${path.module}/authorizer.zip"
 }
 
 // Lambda Function
@@ -105,7 +104,11 @@ resource "aws_lambda_function" "authorizer" {
   timeout          = 15
   memory_size      = 256
 
-  depends_on = [aws_cloudwatch_log_group.authorizer_logs]
+  depends_on = [
+    aws_cloudwatch_log_group.authorizer_logs,
+    aws_iam_role_policy.authorizer_policy,
+    aws_iam_role_policy_attachment.lambda_vpc_access
+  ]
 
   vpc_config {
     subnet_ids = [
