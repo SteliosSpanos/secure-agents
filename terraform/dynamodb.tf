@@ -1,12 +1,12 @@
 /*
-  DynamoDB Tables, VPC Endpoints & Stream-Triggered Webhooks
+  DynamoDB Tables, VPC Endpoint & Stream-Triggered Webhooks
   
   Contents:
-  - DynamoDB Gateway VPC Endpoint: Configures private route table paths and endpoints policies for isolated data access within the VPC.
-  - API Keys Table: Uses 'client_id' as the partition key, attaches a specialized GSI ('ApiKeyIndex') for key validation, applies a custom KMS encryption key, enables TTL data-pruning, and enforces a strict VPC-only resource policy.
-  - Jobs Table: Implements a composite primary key ('client_id' and 'job_id') with DynamoDB Streams enabled ('NEW_AND_OLD_IMAGES'), dedicated KMS encryption, PITR protection, and localized network access restrictions via resource policy.
-  - Webhook Trigger Lambda: Packaged via automated zip creation and deployed within private subnets to safely receive stream events.
-  - Event Source Mapping: Hooks directly into the Jobs DynamoDB Stream, processing batches up to 10 records with built-in batch-bisecting error isolation, explicitly filtered to invoke only on 'MODIFY' events transitioning to a 'COMPLETED' status.
+  - DynamoDB Gateway VPC Endpoint: Associated with the private and public route tables, with an endpoint policy limited to this account and the two tables.
+  - API Keys Table: Uses 'client_id' as the partition key, with a GSI ('ApiKeyIndex') for key validation, a custom KMS key, PITR, TTL, and a resource policy denying access outside the VPC endpoint (admin principals and service principals excepted).
+  - Jobs Table: Composite primary key ('client_id' and 'job_id') with DynamoDB Streams enabled ('NEW_AND_OLD_IMAGES'), dedicated KMS encryption, PITR, TTL, and the same style of resource policy, which also exempts the webhook trigger role.
+  - Webhook Trigger Lambda: Packaged via automated zip creation and deployed within private subnets to receive stream events. Created after its log group, IAM policy and VPC access attachment.
+  - Event Source Mapping: Reads the Jobs table stream in batches of up to 10, filtered to 'MODIFY' events with status 'COMPLETED', with batch bisecting, partial batch failures, 10 retries, and an SQS on-failure destination.
 */
 
 // VPC Endpoint for DynamoDB
@@ -134,8 +134,8 @@ resource "aws_dynamodb_resource_policy" "jobs_policy" {
 
 data "archive_file" "webhook_trigger_zip" {
   type        = "zip"
-  source_file = "../lambda-webhook-trigger/webhook_trigger.py"
-  output_path = "webhook_trigger.zip"
+  source_file = "${path.module}/../lambda-webhook-trigger/webhook_trigger.py"
+  output_path = "${path.module}/webhook_trigger.zip"
 }
 
 resource "aws_lambda_function" "webhook_trigger" {
@@ -146,10 +146,14 @@ resource "aws_lambda_function" "webhook_trigger" {
   role             = aws_iam_role.webhook_trigger_role.arn
   handler          = "webhook_trigger.lambda_handler"
   runtime          = "python3.13"
-  timeout          = 15
+  timeout          = 30
   memory_size      = 256
 
-  depends_on = [aws_cloudwatch_log_group.webhook_trigger_logs]
+  depends_on = [
+    aws_cloudwatch_log_group.webhook_trigger_logs,
+    aws_iam_role_policy.webhook_trigger_policy,
+    aws_iam_role_policy_attachment.webhook_trigger_vpc_access
+  ]
 
   vpc_config {
     subnet_ids = [
@@ -171,7 +175,7 @@ resource "aws_lambda_event_source_mapping" "webhook_trigger" {
   function_name                  = aws_lambda_function.webhook_trigger.arn
   starting_position              = "LATEST" // Only new changes from now on
   batch_size                     = 10       // The Lambda event will contain up to 10 records
-  maximum_retry_attempts         = 3
+  maximum_retry_attempts         = 10
   bisect_batch_on_function_error = true // Isolates poison pill records
 
   // The handler returns {"batchItemFailures": [...]} so only the records it could not process are retried
