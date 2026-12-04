@@ -3,8 +3,8 @@
   
   Contents:
   - Internal ALB: Routes traffic within private subnets (no public IP).
-  - Listener & Target Group: Listens on HTTP (Port 80) and forwards traffic to backend tasks/IPs on Port 8000, including path-based health checks.
-  - S3 Access Logging: Dedicated secure bucket for ALB logs featuring a 90-day lifecycle expiration, enforced bucket ownership, AES256 default encryption, and strict public access blocks.
+  - Listener & Target Group: Listens on HTTP (Port 80) and forwards traffic to backend tasks/IPs on Port 8000, with health checks on '/health'.
+  - S3 Access Logging: Dedicated log bucket featuring a 90-day lifecycle expiration, enforced bucket ownership, AES256 default encryption, strict public access blocks, and a policy that lets ELB write and denies non-TLS access. The ALB is created after that policy.
 */
 
 resource "aws_lb" "api_lb" {
@@ -23,6 +23,8 @@ resource "aws_lb" "api_lb" {
     enabled = true
   }
 
+  // ALB verifies it can write to the bucket when access logging is enabled
+  depends_on = [aws_s3_bucket_policy.alb_logs]
 }
 
 // Target Group
