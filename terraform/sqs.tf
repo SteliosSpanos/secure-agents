@@ -4,9 +4,9 @@
   Contents:
   - Agent Processing Queue: Long-polling SQS queue holding incoming PDF processing tasks. Configured with a 10-minute visibility timeout to accommodate heavy AI workloads, KMS encryption, and a custom resource policy allowing S3 to publish events.
   - Webhook Delivery Queue: Dedicated queue to manage outgoing webhook payloads.
-  - Dead Letter Queues (DLQs): Secure, encrypted isolation queues with 14-day max retention periods.
-  - Cycle-Free Redrive Logic: Standalone 'redrive_policy' and 'redrive_allow_policy' resources strictly route messages to DLQs after 3 failed processing attempts without causing Terraform circular dependencies.
-  - Webhook Consumer Lambda: Packaged inside a private subnet. Triggered directly by the Webhook SQS queue with batching (up to 10), error isolation (ReportBatchItemFailures), and a strict concurrency limit (5) to prevent overwhelming external client endpoints.
+  - Dead Letter Queues (DLQs): Encrypted queues with 14-day default retention for the work queue, the webhook queue, and failed jobs-stream batches.
+  - Cycle-Free Redrive Logic: Standalone 'redrive_policy' and 'redrive_allow_policy' resources route work and webhook messages to their DLQs after 3 receives without causing Terraform circular dependencies.
+  - Webhook Consumer Lambda: Deployed into the private subnets, created after its log group, IAM policy and VPC access attachment, with JSON logging. Triggered directly by the Webhook SQS queue with batching (up to 5, delivered in parallel), error isolation (ReportBatchItemFailures), and a concurrency limit of 5 invocations (at most 25 simultaneous deliveries) to avoid overwhelming external client endpoints.
   - S3 Event Integration: Automates the processing pipeline by triggering an SQS message the exact moment a '.pdf' is uploaded to the main storage bucket.
 */
 
@@ -154,8 +154,8 @@ resource "aws_sqs_queue" "jobs_stream_dlq" {
 
 data "archive_file" "webhook_consumer_zip" {
   type        = "zip"
-  source_file = "../lambda-webhook-consumer/webhook_consumer.py"
-  output_path = "webhook_consumer.zip"
+  source_file = "${path.module}/../lambda-webhook-consumer/webhook_consumer.py"
+  output_path = "${path.module}/webhook_consumer.zip"
 }
 
 resource "aws_lambda_function" "webhook_consumer" {
@@ -166,10 +166,22 @@ resource "aws_lambda_function" "webhook_consumer" {
   role             = aws_iam_role.webhook_consumer_role.arn
   handler          = "webhook_consumer.lambda_handler"
   runtime          = "python3.13"
-  timeout          = 30
+  timeout          = 60 // Covers one worst-case record (~46s); 6 x 60 + 10s batching window = 370s, within the queue's 600s visibility timeout
   memory_size      = 256
 
-  depends_on = [aws_cloudwatch_log_group.webhook_consumer_logs]
+  // The dropped-delivery metric filter in cloudwatch.tf matches the JSON "message" field.
+  // The log levels are Lambda's defaults for JSON, stated so INFO stays visibly enabled
+  logging_config {
+    log_format            = "JSON"
+    application_log_level = "INFO"
+    system_log_level      = "INFO"
+  }
+
+  depends_on = [
+    aws_cloudwatch_log_group.webhook_consumer_logs,
+    aws_iam_role_policy.webhook_consumer_policy,
+    aws_iam_role_policy_attachment.webhook_consumer_vpc_access
+  ]
 
   vpc_config {
     subnet_ids = [
@@ -191,7 +203,7 @@ resource "aws_lambda_event_source_mapping" "webhook_consumer" {
   event_source_arn                   = aws_sqs_queue.webhook_queue.arn
   function_name                      = aws_lambda_function.webhook_consumer.arn
   enabled                            = true
-  batch_size                         = 10
+  batch_size                         = 5 // Records are processed in parallel, one thread each
   maximum_batching_window_in_seconds = 10
   function_response_types            = ["ReportBatchItemFailures"]
 
