@@ -1,5 +1,5 @@
 /* 
-  Application Auto Scaling (High-Resolution Multi-Step Scaling)
+  Application Auto Scaling (Multi-Step Scaling)
 
   Contents:
   - Scaling Bounds: Manages the Fargate worker capacity (0 to 5 tasks).
