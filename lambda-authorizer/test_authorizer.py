@@ -72,7 +72,10 @@ def test_correct_origin_and_valid_active_key_authorized(fake_table):
         None,
     )
 
-    assert result == {"isAuthorized": True, "context": {"client_id": "client-1"}}
+    assert result == {
+        "isAuthorized": True,
+        "context": {"client_id": "client-1", "viewer_address": "unknown"},
+    }
     fake_table.query.assert_called_once_with(
         IndexName="ApiKeyIndex",
         KeyConditionExpression=Key("api_key").eq(
@@ -151,6 +154,31 @@ def test_non_boolean_true_active_flag_denied(fake_table, item):
     result = authorizer.lambda_handler(_valid_headers_event(), None)
 
     assert result == {"isAuthorized": False}
+
+
+@pytest.mark.parametrize(
+    "header,expected",
+    [
+        ("203.0.113.7:51234", "203.0.113.7:51234"),
+        ("", "unknown"),
+        (None, "unknown"),
+        (123, "unknown"),
+    ],
+    ids=["present", "empty", "none", "non-string"],
+)
+def test_viewer_address_passed_in_context(fake_table, header, expected):
+    fake_table.query.return_value = {
+        "Items": [{"client_id": "client-1", "active": True}]
+    }
+    event = _valid_headers_event()
+    event["headers"]["cloudfront-viewer-address"] = header
+
+    result = authorizer.lambda_handler(event, None)
+
+    assert result == {
+        "isAuthorized": True,
+        "context": {"client_id": "client-1", "viewer_address": expected},
+    }
 
 
 def test_unknown_api_key_denied(fake_table):

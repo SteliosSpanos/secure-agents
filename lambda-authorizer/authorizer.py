@@ -94,7 +94,15 @@ def _authorize(event):
             client_id = item.get("client_id", "unknown_client")
             logger.info("Authorized client: %s.", client_id)
 
-            return {"isAuthorized": True, "context": {"client_id": client_id}}
+            # Only for the API Gateway access log, never part of the auth decision
+            viewer_address = headers.get("cloudfront-viewer-address")
+            if not viewer_address or not isinstance(viewer_address, str):
+                viewer_address = "unknown"
+
+            return {
+                "isAuthorized": True,
+                "context": {"client_id": client_id, "viewer_address": viewer_address},
+            }
 
         logger.warning("Invalid or inactive API key: %s...", hashed_key[:8])
         return {"isAuthorized": False}
