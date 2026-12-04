@@ -2,11 +2,11 @@
   Main S3 Storage Bucket, Access Logs & VPC Endpoint
   
   Contents:
-  - Storage Bucket: Dedicated bucket for processing documents, with strict public access blocks, versioning enabled, and automated server access logging.
+  - Storage Bucket: Dedicated bucket for processing documents, with strict public access blocks, versioning enabled, and server access logging.
   - Security Controls: Enforces BucketOwner ownership to disable legacy ACLs, applies KMS Server-Side Encryption, and utilizes S3 Bucket Keys to reduce KMS costs.
-  - CORS & Lifecycle: Configured to accept POST requests with custom client metadata headers from trusted origins. Lifecycle rules automatically expire data after 30 days and clean up incomplete multipart uploads.
-  - S3 Access Logs Bucket: Secure bucket utilizing AES-256 encryption with a 90-day retention policy to capture all traffic hitting the main storage bucket.
-  - VPC Gateway Endpoint: Establishes a private connection within the VPC directly to S3. Both the S3 Bucket Policy and Endpoint Policy explicitly restrict traffic to flow exclusively through this internal route.
+  - CORS & Lifecycle: Configured to accept POST requests with encryption and client metadata headers from allowed origins. Lifecycle rules expire objects and noncurrent versions after 30 days and abort incomplete multipart uploads after 7.
+  - S3 Access Logs Bucket: AES-256 encrypted bucket with public access blocks, a TLS-only log delivery policy, and 90-day retention for access logs of the main bucket.
+  - VPC Gateway Endpoint: Establishes a private connection to S3, associated with the private route tables only. The endpoint policy limits what can pass through the endpoint, and the bucket policy denies the agent task role Get/PutObject from outside it. Client uploads use pre-signed POSTs over the public internet.
 */
 
 resource "aws_s3_bucket" "agents" {
@@ -146,8 +146,7 @@ resource "aws_vpc_endpoint" "s3" {
   vpc_endpoint_type = "Gateway"
   route_table_ids = [
     aws_route_table.agents_private_rt_1.id,
-    aws_route_table.agents_private_rt_2.id,
-    aws_route_table.agents_public_rt.id
+    aws_route_table.agents_private_rt_2.id
   ]
 
   tags = {
