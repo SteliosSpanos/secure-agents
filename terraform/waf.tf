@@ -7,9 +7,9 @@
     * Global Limit: Mitigates general volumetric DDoS attacks by blocking any individual IP exceeding 500 requests per 5-minute window.
     * Endpoint Limit: Uses a scoped-down byte match statement to explicitly protect the '/api/v1/request-upload' URI, strictly capping traffic to 100 requests per 5-minute window per IP.
   - Managed Threat Intelligence:
-    * Common Rule Set: Automatically mitigates broad, common vulnerabilities (including OWASP Top 10, SQLi, and XSS).
+    * Common Rule Set: Automatically mitigates broad, common web exploits (such as XSS, file inclusion, and SSRF).
     * Known Bad Inputs Set: Intercepts and blocks requests containing explicitly malformed, invalid, or malicious data patterns.
-  - Observability & Telemetry: Enables CloudWatch metrics and request sampling on the main ACL and every individual rule. Connects a dedicated logging configuration to stream full WAF security events directly to a centralized CloudWatch Log Group.
+  - Observability & Telemetry: Enables CloudWatch metrics and request sampling on the main ACL and every individual rule. Connects a dedicated logging configuration to stream WAF events (with 'x-api-key' redacted) to a CloudWatch Log Group.
 */
 
 resource "aws_wafv2_web_acl" "api_waf" {

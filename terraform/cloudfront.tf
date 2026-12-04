@@ -1,12 +1,12 @@
 /*
-  CloudFront Distribution & S3 Access Logging
+  CloudFront Distribution & Access Logging
   
   Contents:
-  - Global Distribution: Acts as the secure global entry point routing traffic to the regional API Gateway.
-  - Custom Headers & Security: Generates a 32-character 'x-origin-verify' secret to prevent API Gateway bypass, enforces HTTPS, and attaches AWS WAF for threat protection.
-  - Header Forwarding: Whitelists 'x-api-key', 'X-Forwarded-For', and 'CloudFront-Viewer-Address' for proper request validation and IP tracking in WAF.
+  - Global Distribution: Acts as the global entry point routing traffic to the regional API Gateway.
+  - Custom Headers & Security: Generates a 32-character 'x-origin-verify' secret that the authorizer checks to reject requests bypassing CloudFront, redirects HTTP viewers to HTTPS, connects to the origin over HTTPS only, and attaches AWS WAF.
+  - Header Forwarding: Whitelists 'x-api-key', 'X-Forwarded-For', and 'CloudFront-Viewer-Address' to the origin. The authorizer validates the API key and passes the viewer address to the API Gateway access log.
   - Caching Disabled: Uses the AWS managed CachingDisabled policy to ensure clients always receive real-time dynamic data.
-  - Access Logging: Captures all request/response logs in a dedicated S3 bucket with 90-day retention, AES256 encryption, and strict public access blocks.
+  - Access Logging: Writes standard access logs (without cookies) to a dedicated S3 bucket with 90-day retention, AES256 encryption, strict public access blocks, a log-delivery ACL, and a TLS-only bucket policy.
 */
 
 // Rotate manually with `terraform apply -replace=random_password.origin_secret`
@@ -96,7 +96,7 @@ resource "aws_cloudfront_origin_request_policy" "forward_api_key" {
       items = [
         "x-api-key",
         "X-Forwarded-For",
-        "CloudFront-Viewer-Address" // It allows us to see the original client IP in WAF logs, which is crucial for security monitoring.
+        "CloudFront-Viewer-Address" // The authorizer passes it to the API Gateway access log as the original client address
       ]
     }
   }
