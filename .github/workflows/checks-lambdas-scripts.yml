@@ -1,0 +1,66 @@
+name: Lambda & Script Checks
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "lambda-*/**"
+      - "scripts/**"
+      - ".github/workflows/checks-lambdas-scripts.yml"
+
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "lambda-*/**"
+      - "scripts/**"
+      - ".github/workflows/checks-lambdas-scripts.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-lambdas-scripts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Ruff (lambdas and scripts)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Run Ruff Linter
+        uses: astral-sh/ruff-action@v3
+        with:
+          version: "0.16.9"
+          args: "check lambda-authorizer lambda-webhook-trigger lambda-webhook-consumer scripts"
+
+      - name: Run Ruff Formatter
+        uses: astral-sh/ruff-action@v3
+        with:
+          version: "0.16.9"
+          args: "format --check lambda-authorizer lambda-webhook-trigger lambda-webhook-consumer scripts"
+
+  test:
+    name: Unit Tests (${{ matrix.lambda }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        lambda: [lambda-authorizer, lambda-webhook-trigger, lambda-webhook-consumer, scripts]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install test dependencies
+        run: pip install boto3 pytest==8.3.3
+
+      - name: Run tests
+        working-directory: ${{ matrix.lambda }}
+        run: python -m pytest -v

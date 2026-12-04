@@ -45,48 +45,96 @@ jobs:
 
       - name: Resolve service settings
         id: settings 
+        env:
+          # Via env, not interpolated into the script, so no input text reaches the shell parser.
+          SERVICE: ${{ inputs.service }}
         run: |
-          if [ "${{ inputs.service }}" = "api" ]; then
-            echo "ecr_repo=agents-api" >> "$GITHUB_OUTPUT"
-            echo "task_def_family=agents-api" >> "$GITHUB_OUTPUT"
-            echo "ecs_service=agents-api-service" >> "$GITHUB_OUTPUT"
-            echo "container_name=fastapi-container" >> "$GITHUB_OUTPUT"
-            echo "ssm_param=/agents/api/last-stable-sha" >> "$GITHUB_OUTPUT"
-          else 
-            echo "ecr_repo=agents-worker" >> "$GITHUB_OUTPUT"
-            echo "task_def_family=agents-worker" >> "$GITHUB_OUTPUT"
-            echo "ecs_service=agents-worker-service" >> "$GITHUB_OUTPUT"
-            echo "container_name=agent-worker" >> "$GITHUB_OUTPUT"
-            echo "ssm_param=/agents/worker/last-stable-sha" >> "$GITHUB_OUTPUT"
-          fi 
+          case "$SERVICE" in
+            api)
+              echo "ecr_repo=agents-api" >> "$GITHUB_OUTPUT"
+              echo "task_def_family=agents-api" >> "$GITHUB_OUTPUT"
+              echo "ecs_service=agents-api-service" >> "$GITHUB_OUTPUT"
+              echo "container_name=fastapi-container" >> "$GITHUB_OUTPUT"
+              echo "ssm_param=/agents/api/last-stable-sha" >> "$GITHUB_OUTPUT"
+              ;;
+            worker)
+              echo "ecr_repo=agents-worker" >> "$GITHUB_OUTPUT"
+              echo "task_def_family=agents-worker" >> "$GITHUB_OUTPUT"
+              echo "ecs_service=agents-worker-service" >> "$GITHUB_OUTPUT"
+              echo "container_name=agent-worker" >> "$GITHUB_OUTPUT"
+              echo "ssm_param=/agents/worker/last-stable-sha" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Unknown service '$SERVICE'; expected api or worker."
+              exit 1
+              ;;
+          esac
 
       # If no SHA was typed in, fall back to whatever the corresponding deploy workflow last recorded as stable 
       - name: Resolve target SHA 
         id: target 
+        env:
+          INPUT_SHA: ${{ inputs.sha }}
+          SSM_PARAM: ${{ steps.settings.outputs.ssm_param }}
         run: |
-          if [ -n "${{ inputs.sha }}" ]; then
-            echo "sha=${{ inputs.sha }}" >> "$GITHUB_OUTPUT"
-          else 
-            LAST_GOOD=$(aws ssm get-parameter \
-              --name "${{ steps.settings.outputs.ssm_param }}" \
+          SHA="$INPUT_SHA"
+          if [ -z "$SHA" ]; then
+            SHA=$(aws ssm get-parameter \
+              --name "$SSM_PARAM" \
               --query 'Parameter.Value' --output text)
-            echo "sha=$LAST_GOOD" >> "$GITHUB_OUTPUT"
-          fi 
+          fi
+          if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Target SHA must be a full 40-character lowercase hex commit SHA."
+            exit 1
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Verify the target image exists in ECR 
+        env:
+          ECR_REPO: ${{ steps.settings.outputs.ecr_repo }}
+          SHA: ${{ steps.target.outputs.sha }}
         run: |
           aws ecr describe-images \
-            --repository-name ${{ steps.settings.outputs.ecr_repo }} \
-            --image-ids imageTag=${{ steps.target.outputs.sha }}
+            --repository-name "$ECR_REPO" \
+            --image-ids "imageTag=$SHA"
 
-      - name: Download current ECS task definition
+      # Prefer an existing ACTIVE revision that already runs the target image: re-deploying it
+      # restores the full task definition of that time (env, secrets, cpu/memory), not just
+      # the image. Only if none is left (e.g. deregistered) swap the image into the latest revision.
+      - name: Find task definition revision for the target image
+        id: find
+        env:
+          FAMILY: ${{ steps.settings.outputs.task_def_family }}
+          CONTAINER: ${{ steps.settings.outputs.container_name }}
+          IMAGE: ${{ steps.login-ecr.outputs.registry }}/${{ steps.settings.outputs.ecr_repo }}:${{ steps.target.outputs.sha }}
         run: |
-          aws ecs describe-task-definition \
-            --task-definition ${{ steps.settings.outputs.task_def_family }} \
+          set -euo pipefail
+          ARNS=$(aws ecs list-task-definitions \
+            --family-prefix "$FAMILY" --status ACTIVE --sort DESC --max-items 50 \
+            --query 'taskDefinitionArns' --output json | jq -r '.[]')
+          for ARN in $ARNS; do
+            aws ecs describe-task-definition --task-definition "$ARN" \
+              --query taskDefinition > candidate.json
+            # --family-prefix is a prefix match, so also require the exact family.
+            if jq -e --arg fam "$FAMILY" --arg c "$CONTAINER" --arg img "$IMAGE" \
+              '.family == $fam and any(.containerDefinitions[]; .name == $c and .image == $img)' \
+              candidate.json > /dev/null; then
+              mv candidate.json task-def.json
+              echo "Reusing $ARN"
+              # Deploying re-registers a copy, so the family's latest revision becomes the
+              # rolled-back config; the next deploy templates from latest and must not undo it.
+              echo "mode=revision" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::warning::No ACTIVE revision of $FAMILY runs $IMAGE; swapping the image into the latest revision instead (other settings are NOT rolled back)."
+          aws ecs describe-task-definition --task-definition "$FAMILY" \
             --query taskDefinition > task-def.json
+          echo "mode=image-swap" >> "$GITHUB_OUTPUT"
 
       - name: Render task definition with rollback image 
         id: render-task-def
+        if: steps.find.outputs.mode == 'image-swap'
         uses: aws-actions/amazon-ecs-render-task-definition@v1
         with:
           task-definition: task-def.json
@@ -94,9 +142,25 @@ jobs:
           image: ${{ steps.login-ecr.outputs.registry }}/${{ steps.settings.outputs.ecr_repo }}:${{ steps.target.outputs.sha }}
 
       - name: Deploy rollback to ECS 
+        id: deploy
         uses: aws-actions/amazon-ecs-deploy-task-definition@v1
         with:
-          task-definition: ${{ steps.render-task-def.outputs.task-definition }}
+          task-definition: ${{ steps.find.outputs.mode == 'revision' && 'task-def.json' || steps.render-task-def.outputs.task-definition }}
           service: ${{ steps.settings.outputs.ecs_service }}
           cluster: ${{ env.ECS_CLUSTER }}
           wait-for-service-stability: true 
+
+      - name: Verify service runs the rolled-back task definition
+        env:
+          DEPLOYED_TASK_DEF: ${{ steps.deploy.outputs.task-definition-arn }}
+          ECS_SERVICE: ${{ steps.settings.outputs.ecs_service }}
+        run: |
+          PRIMARY=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query "services[0].deployments[?status=='PRIMARY'].taskDefinition | [0]" \
+            --output text)
+          if [ "$PRIMARY" != "$DEPLOYED_TASK_DEF" ]; then
+            echo "::error::Service is running $PRIMARY, expected $DEPLOYED_TASK_DEF."
+            exit 1
+          fi

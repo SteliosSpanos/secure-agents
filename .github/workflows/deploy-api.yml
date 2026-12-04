@@ -12,6 +12,8 @@ on:
     branches: ["main"]
     paths:
       - "agent-api/**"
+      - ".github/workflows/deploy-api.yml"
+      - ".github/workflows/reusable-checks.yml"
 
   # Lets you re-run a deploy manually from the Actions tab without needing an empty commit
   workflow_dispatch: {}
@@ -20,7 +22,7 @@ on:
 # Cancels in-progress runs of THIS workflow on the same ref 
 concurrency:
   group: deploy-api-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 
 env:
@@ -73,6 +75,15 @@ jobs:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           TAG: ${{ github.sha }}
         run: |
+          if OUT=$(aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="$TAG" 2>&1); then
+            echo "Image $ECR_REPOSITORY:$TAG already exists in ECR; skipping build and push."
+            exit 0
+          elif ! grep -q ImageNotFoundException <<< "$OUT"; then
+            echo "$OUT"
+            exit 1
+          fi
           docker build -t $REGISTRY/$ECR_REPOSITORY:$TAG ./agent-api 
           docker push $REGISTRY/$ECR_REPOSITORY:$TAG
 
@@ -91,12 +102,29 @@ jobs:
           image: ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
 
       - name: Deploy to ECS 
+        id: deploy
         uses: aws-actions/amazon-ecs-deploy-task-definition@v1
         with:
           task-definition: ${{ steps.render-task-def.outputs.task-definition }}
           service: ${{ env.ECS_SERVICE }}
           cluster: ${{ env.ECS_CLUSTER }}
           wait-for-service-stability: true # Job doesn't report success until ECS confirms the new tasks are actually healthy
+
+      # Circuit-breaker rollback can leave the wait step green while the service runs the OLD task
+      # definition, so confirm the PRIMARY deployment is the one we just registered
+      - name: Verify service runs the deployed task definition
+        env:
+          DEPLOYED_TASK_DEF: ${{ steps.deploy.outputs.task-definition-arn }}
+        run: |
+          PRIMARY=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query "services[0].deployments[?status=='PRIMARY'].taskDefinition | [0]" \
+            --output text)
+          if [ "$PRIMARY" != "$DEPLOYED_TASK_DEF" ]; then
+            echo "::error::Service is running $PRIMARY, expected $DEPLOYED_TASK_DEF (deployment was likely rolled back)."
+            exit 1
+          fi
 
       # Only reached if the step above succeeded 
       # This is what rollback.yml reads by default
