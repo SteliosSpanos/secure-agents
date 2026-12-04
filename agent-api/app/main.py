@@ -49,6 +49,11 @@ def get_client_id(x_client_id: str = Header(None, alias="x-client-id")) -> str:
     return x_client_id
 
 
+@app.post(
+    "/api/v1/request-upload",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=UploadResponse,
+)
 def request_upload(body: UploadRequest, client_id: str = Depends(get_client_id)):
     """The client requests an upload slot, we return a pre-signed URL"""
     job_id = str(uuid.uuid4())
@@ -90,11 +95,6 @@ def health_check():
     return {"status": "healthy"}
 
 
-@app.post(
-    "/api/v1/request-upload",
-    status_code=status.HTTP_202_ACCEPTED,
-    response_model=UploadResponse,
-)
 @app.get("/api/v1/jobs/{job_id}", response_model=JobStatusResponse)
 def get_job_status(job_id: UUID, client_id: str = Depends(get_client_id)):
     """Securely check the status of a document processing job"""
