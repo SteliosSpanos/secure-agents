@@ -1,3 +1,14 @@
+/*
+  Data Sources & IAM / Resource Policy Documents
+  
+  Contents:
+  - Lookups: Caller identity, availability zones, the operator's public IP, gateway endpoint prefix lists, the ELB service account, the CloudFront CachingDisabled policy, and the latest Amazon Linux 2023 AMI.
+  - Resource Policies: S3 buckets, SQS queues, DynamoDB tables, and the S3 and DynamoDB gateway endpoints.
+  - KMS Key Policies: Every key keeps account root administration; key usage grants are listed per key. The EBS key relies on root delegation to the launching principal's IAM permissions.
+  - IAM Policies: Assume-role and permission documents for the VPC flow log, ECS tasks, Lambdas, and EC2 instances.
+  - Admin Exemptions: Account root and 'admin_principal_arns' are exempt from the DynamoDB tables' VPC-endpoint-only Deny.
+*/
+
 data "aws_caller_identity" "current" {}
 
 data "aws_availability_zones" "available" {
@@ -299,6 +310,25 @@ data "aws_iam_policy_document" "shared_kms_policy" {
   }
 
   statement {
+    sid    = "AllowCloudWatchAlarms"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["cloudwatch.amazonaws.com"]
+    }
+    actions = [
+      "kms:Decrypt",
+      "kms:GenerateDataKey*"
+    ]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+  }
+
+  statement {
     sid    = "AllowS3ToEncryptSQSMessages"
     effect = "Allow"
     principals {
@@ -381,8 +411,7 @@ data "aws_iam_policy_document" "jobs_table_kms_policy" {
         aws_iam_role.api_task_role.arn,
         aws_iam_role.agent_task_role.arn,
         aws_iam_role.webhook_trigger_role.arn,
-        aws_iam_role.webhook_consumer_role.arn,
-        aws_iam_role.ecs_execution_role.arn
+        aws_iam_role.webhook_consumer_role.arn
       ]
     }
     actions = [
@@ -451,26 +480,6 @@ data "aws_iam_policy_document" "ebs_kms_policy" {
     actions   = ["kms:*"]
     resources = ["*"]
   }
-
-  statement {
-    sid    = "KeyUsage"
-    effect = "Allow"
-    principals {
-      type = "AWS"
-      identifiers = [
-        aws_iam_role.jump_box_role.arn,
-        aws_iam_role.nat_instance_role.arn
-      ]
-    }
-    actions = [
-      "kms:Encrypt",
-      "kms:Decrypt",
-      "kms:ReEncrypt*",
-      "kms:GenerateDataKey*",
-      "kms:DescribeKey"
-    ]
-    resources = ["*"]
-  }
 }
 
 
@@ -497,7 +506,7 @@ data "aws_iam_policy_document" "vpc_flow_log_assume_role" {
     condition {
       test     = "ArnLike"
       variable = "aws:SourceArn"
-      values   = ["arn:aws:ec2:${var.region}:${data.aws_caller_identity.current.account_id}:vpc/${aws_vpc.agents_vpc.id}"]
+      values   = ["arn:aws:ec2:${var.region}:${data.aws_caller_identity.current.account_id}:vpc-flow-log/*"]
     }
   }
 }
@@ -511,13 +520,19 @@ data "aws_iam_policy_document" "vpc_flow_log" {
       "logs:CreateLogGroup",
       "logs:CreateLogStream",
       "logs:PutLogEvents",
-      "logs:DescribeLogGroups",
       "logs:DescribeLogStreams"
     ]
     resources = [
       aws_cloudwatch_log_group.vpc_flow_logs.arn,
       "${aws_cloudwatch_log_group.vpc_flow_logs.arn}:*"
     ]
+  }
+
+  // DescribeLogGroups is a list call that can't be scoped to a single log group
+  statement {
+    effect    = "Allow"
+    actions   = ["logs:DescribeLogGroups"]
+    resources = ["*"]
   }
 }
 
@@ -527,10 +542,7 @@ data "aws_iam_policy_document" "vpc_flow_log" {
 
 locals {
   admin_principal_exemptions = concat(
-    [
-      "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root",
-      "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/GithubActionsRole"
-    ],
+    ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:root"],
     var.admin_principal_arns
   )
 }
@@ -666,8 +678,7 @@ data "aws_iam_policy_document" "api_iam_policy" {
     effect = "Allow"
     actions = [
       "dynamodb:GetItem",
-      "dynamodb:PutItem",
-      "dynamodb:UpdateItem"
+      "dynamodb:PutItem"
     ]
     resources = [aws_dynamodb_table.jobs.arn]
   }
@@ -698,7 +709,7 @@ data "aws_iam_policy_document" "api_iam_policy" {
 // Agent Task Policy
 
 locals {
-  bedrock_haiku_destination_regions = ["eu-central-1", "eu-west-1", "eu-west-3"]
+  bedrock_destination_regions = ["eu-central-1", "eu-west-1", "eu-west-3", "eu-north-1", "eu-south-1", "eu-south-2"]
 }
 
 data "aws_iam_policy_document" "agent_iam_policy" {
@@ -736,11 +747,11 @@ data "aws_iam_policy_document" "agent_iam_policy" {
     ]
     resources = concat(
       [
-        "arn:aws:bedrock:${var.region}:${data.aws_caller_identity.current.account_id}:inference-profile/*anthropic.claude-3-haiku*"
+        "arn:aws:bedrock:${var.region}:${data.aws_caller_identity.current.account_id}:inference-profile/${var.bedrock_model_id}"
       ],
       [
-        for r in local.bedrock_haiku_destination_regions :
-        "arn:aws:bedrock:${r}::foundation-model/*anthropic.claude-3-haiku*"
+        for r in local.bedrock_destination_regions :
+        "arn:aws:bedrock:${r}::foundation-model/${trimprefix(var.bedrock_model_id, "eu.")}"
       ]
     )
   }
@@ -882,10 +893,16 @@ data "aws_iam_policy_document" "webhook_trigger_iam_policy" {
     actions = [
       "dynamodb:DescribeStream",
       "dynamodb:GetRecords",
-      "dynamodb:GetShardIterator",
-      "dynamodb:ListStreams"
+      "dynamodb:GetShardIterator"
     ]
     resources = [aws_dynamodb_table.jobs.stream_arn]
+  }
+
+  // ListStreams does not support resource-level permissions
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:ListStreams"]
+    resources = ["*"]
   }
 
   statement {
@@ -893,8 +910,6 @@ data "aws_iam_policy_document" "webhook_trigger_iam_policy" {
     actions = ["sqs:SendMessage"]
     resources = [
       aws_sqs_queue.webhook_queue.arn,
-      // The Lambda service writes failed-batch metadata here on the ESM's behalf, but the
-      // execution role still needs SendMessage on the on-failure destination.
       aws_sqs_queue.jobs_stream_dlq.arn
     ]
   }
