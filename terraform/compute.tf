@@ -2,17 +2,20 @@
   ECS Fargate (FastAPI & AI Agent), EC2 Jump Boxes & NAT Instances
   
   Contents:
-  - ECS Cluster: Deploys a unified cluster with native Container Insights telemetry enabled.
+  - ECS Cluster: Deploys a unified cluster with Container Insights telemetry enabled.
   - Fargate Task Definitions: 
     * FastAPI API: Lightweight configuration (256 CPU / 512 MB) mapping port 8000.
-    * Agent Worker: Robust configuration (512 CPU / 1024 MB) with a 120-second extended stop timeout to maximize graceful worker shutdown during AI processing tasks.
+    * Agent Worker: Larger configuration (512 CPU / 1024 MB) with a container health check and a 120-second stop timeout to maximize graceful worker shutdown during AI processing tasks.
   - ECS Services:
-    * API Service: Configured with a static desired count of 2, safely tethered behind the private ALB target group. Lifecycle ignores 'task_definition' so the CI/CD deploy pipeline (which registers new task definition revisions out-of-band) owns the running revision and Terraform does not revert it on the next apply.
-    * Worker Service: Lifecycle configured to ignore changes to 'desired_count' (external auto-scaling tracking manages it dynamically) and 'task_definition' (owned by the CI/CD deploy pipeline, same rationale as the API service).
+    * API Service: Configured with a static desired count of 2, behind the internal ALB target group. Lifecycle ignores 'task_definition' so the CI/CD deploy pipeline (which registers new task definition revisions out-of-band) owns the running revision and Terraform does not revert it on the next apply.
+    * Worker Service: Lifecycle configured to ignore changes to 'desired_count' (managed by auto-scaling) and 'task_definition' (owned by the CI/CD deploy pipeline, same rationale as the API service).
+    * Deployment Safety: Both services enable the ECS deployment circuit breaker with automatic rollback.
   - Public Compute Infrastructure (Multi-AZ):
-    * EC2 Jump Boxes: Deployed into distinct public subnets utilizing automated user-data scripts for operational transparency, attached to dedicated Elastic IPs.
-    * EC2 NAT Instances: Act as custom NAT gateways running in public subnets with 'source_dest_check' disabled to properly masquerade private routing domain traffic out to the internet.
-  - Storage Security & SSH Automation: Enforces IMDSv2 tokens on all EC2 metadata options, applies gp3 encrypted root block devices secured via custom EBS KMS keys, and drops an automated, localized openSSH routing configuration file inside '.ssh/config'.
+    * EC2 Jump Boxes: One per public subnet, with user-data that ships system and authentication logs to CloudWatch, and attached Elastic IPs.
+    * EC2 NAT Instances: Act as custom NAT gateways in the public subnets, with 'source_dest_check' disabled to masquerade private subnet traffic out to the internet, and attached Elastic IPs.
+    * Boot Ordering: Both instance groups are created after the public internet route and subnet associations, since user-data installs packages.
+    * Replacement Control: Both instance groups ignore 'ami' and 'user_data' changes, so they are only replaced deliberately with 'terraform apply -replace' (see README).
+  - Storage Security & SSH Automation: Enforces IMDSv2 tokens, applies gp3 root volumes encrypted with the EBS KMS key, and writes an OpenSSH config to '.ssh/config' that reaches the NAT instances at their private IPs through the jump box in the same AZ.
 */
 
 // ECS Cluster & Logging
@@ -61,7 +64,6 @@ resource "aws_ecs_task_definition" "api_task" {
         { name = "AWS_REGION", value = var.region },
         { name = "DYNAMODB_JOBS_TABLE", value = aws_dynamodb_table.jobs.name },
         { name = "S3_BUCKET_NAME", value = aws_s3_bucket.agents.id },
-        { name = "ALLOWED_ORIGINS", value = jsonencode(var.allowed_origins) },
         { name = "KMS_KEY_ARN", value = aws_kms_key.shared.arn }
       ]
 
@@ -157,6 +159,11 @@ resource "aws_ecs_service" "api_service" {
     container_port   = 8000
   }
 
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
   lifecycle {
     ignore_changes = [task_definition]
   }
@@ -184,6 +191,11 @@ resource "aws_ecs_service" "worker_service" {
     ]
     security_groups  = [aws_security_group.fargate_worker_sg.id]
     assign_public_ip = false
+  }
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
   }
 
   lifecycle {
@@ -235,7 +247,20 @@ resource "aws_instance" "jump_box" {
   user_data = templatefile("${path.module}/templates/userdata-jump-box.tpl", {
     log_group_name = aws_cloudwatch_log_group.jump_box_logs.name
   })
-  user_data_replace_on_change = true
+  // Replacing a box on every AMI/user_data change would cut egress or access without
+  // Roll changes out deliberately with `terraform apply -replace` (see README).
+  user_data_replace_on_change = false
+
+  lifecycle {
+    ignore_changes = [ami, user_data]
+  }
+
+  // user_data needs internet access on first boot
+  depends_on = [
+    aws_route.route_to_igw,
+    aws_route_table_association.agents_public_assoc_1,
+    aws_route_table_association.agents_public_assoc_2
+  ]
 
   tags = {
     Name = "${var.project_name}-jump-box-${each.key}"
@@ -289,7 +314,19 @@ resource "aws_instance" "nat_instance" {
     private_subnet_2_cidr = aws_subnet.agents_private_subnet_2.cidr_block,
     log_group_name        = aws_cloudwatch_log_group.nat_instance_logs.name
   })
-  user_data_replace_on_change = true
+
+  user_data_replace_on_change = false
+
+  lifecycle {
+    ignore_changes = [ami, user_data]
+  }
+
+  // user_data needs internet access on first boot
+  depends_on = [
+    aws_route.route_to_igw,
+    aws_route_table_association.agents_public_assoc_1,
+    aws_route_table_association.agents_public_assoc_2
+  ]
 
   tags = {
     Name = "${var.project_name}-nat-instance-${each.key}"
@@ -310,10 +347,13 @@ resource "aws_eip" "nat_instance" {
 }
 
 // SSH Config
+// HostKeyAlias is keyed on the instance id: the EIP survives a replacement but the SSH
+// host key does not, so keying known_hosts on the EIP would trip a host-key mismatch.
+// NAT instances only accept SSH from the jump box SG, hence ProxyJump to the private IP.
 
 resource "local_file" "ssh_config" {
   content         = <<-EOF
-    # Usage: ssh -F .ssh/config jump-box
+    # Usage: ssh -F .ssh/config jump-box-az1 (nat-instance-az1 hops through jump-box-az1)
 
     %{for name, inst in aws_instance.jump_box~}
     Host jump-box-${name}
@@ -321,14 +361,17 @@ resource "local_file" "ssh_config" {
       User ec2-user
       IdentityFile ${abspath("${path.module}/.ssh/${var.project_name}-key.pem")}
       StrictHostKeyChecking accept-new
-      UserKnownHostsFile ${path.module}/.ssh/known_hosts
+      UserKnownHostsFile ${abspath("${path.module}/.ssh/known_hosts")}
+      HostKeyAlias jump-box-${name}-${inst.id}
 
     Host nat-instance-${name}
-      HostName ${aws_eip.nat_instance[name].public_ip}
+      HostName ${aws_instance.nat_instance[name].private_ip}
+      ProxyJump jump-box-${name}
       User ec2-user
       IdentityFile ${abspath("${path.module}/.ssh/${var.project_name}-key.pem")}
       StrictHostKeyChecking accept-new
-      UserKnownHostsFile ${path.module}/.ssh/known_hosts
+      UserKnownHostsFile ${abspath("${path.module}/.ssh/known_hosts")}
+      HostKeyAlias nat-instance-${name}-${aws_instance.nat_instance[name].id}
     %{endfor~}
 
     EOF
