@@ -3,10 +3,15 @@
   
   Contents:
   - Repositories: Creates dedicated, force-deletable 'api' and 'worker' image repositories.
-  - Security & Auditing: Enforces immutable image tags, encrypts images at rest using the shared KMS key, and enables 'scan_on_push' to automatically assess vulnerabilities on every deployment.
-  - Lifecycle Policies: Attaches automated cleanup rules to both repositories, retaining only the 20 most recent images to control storage costs.
-  - Bootstrap Automation: Uses 'null_resource' and local 'bash' execution to automatically build and push a lightweight dummy 'alpine' image to both repositories upon creation. This prevents ECS task definition failures that occur when referencing empty repositories during initial deployment.
+  - Security & Auditing: Enforces immutable image tags, encrypts images at rest using the shared KMS key, and enables 'scan_on_push' to assess vulnerabilities on every push.
+  - Lifecycle Policies: Attaches cleanup rules to both repositories, retaining only the 20 most recent images to control storage costs.
+  - Bootstrap Automation: Uses 'null_resource' and local 'bash' execution (AWS CLI and Docker, passing '--profile' only when 'var.profile' is given) to build and push a dummy 'alpine' image, tagged 'var.image_tag', to both repositories. It re-runs when the repository URL or tag changes and skips the push if the tag already exists (tags are immutable). This prevents ECS task definition failures that occur when referencing empty repositories during initial deployment.
 */
+
+// A --profile flag, unlike AWS_PROFILE, takes precedence over exported static keys
+locals {
+  aws_profile_flag = var.profile != null ? "--profile '${var.profile}'" : ""
+}
 
 // ECR API Repo
 
@@ -98,12 +103,26 @@ resource "aws_ecr_lifecycle_policy" "worker_policy" {
 // Null Resource
 // Automatically push an empty image to the API repo
 resource "null_resource" "api_bootstrap_image" {
+  triggers = {
+    repository_url = aws_ecr_repository.api.repository_url
+    image_tag      = var.image_tag
+  }
+
   provisioner "local-exec" {
     interpreter = ["bash", "-c"]
     command     = <<EOF
-      aws ecr get-login-password --region ${var.region} --profile ${var.profile} | docker login --username AWS --password-stdin ${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.region}.amazonaws.com
-      echo "FROM alpine" | docker build -t ${aws_ecr_repository.api.repository_url}:latest -
-      docker push ${aws_ecr_repository.api.repository_url}:latest
+      set -euo pipefail
+      # Tags are IMMUTABLE: re-pushing an existing tag is rejected, so skip when it exists.
+      if OUT=$(aws ecr describe-images --repository-name ${aws_ecr_repository.api.name} --image-ids imageTag=${var.image_tag} --region ${var.region} ${local.aws_profile_flag} 2>&1); then
+        echo "Image ${var.image_tag} already exists; nothing to push."
+        exit 0
+      elif ! echo "$OUT" | grep -q ImageNotFoundException; then
+        echo "$OUT" >&2
+        exit 1
+      fi
+      aws ecr get-login-password --region ${var.region} ${local.aws_profile_flag} | docker login --username AWS --password-stdin ${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.region}.amazonaws.com
+      echo "FROM alpine" | docker build -t ${aws_ecr_repository.api.repository_url}:${var.image_tag} -
+      docker push ${aws_ecr_repository.api.repository_url}:${var.image_tag}
     EOF
   }
   depends_on = [aws_ecr_repository.api]
@@ -112,12 +131,26 @@ resource "null_resource" "api_bootstrap_image" {
 // Null Resource
 // Automatically push an empty image to the Worker repo
 resource "null_resource" "worker_bootstrap_image" {
+  triggers = {
+    repository_url = aws_ecr_repository.worker.repository_url
+    image_tag      = var.image_tag
+  }
+
   provisioner "local-exec" {
     interpreter = ["bash", "-c"]
     command     = <<EOF
-      aws ecr get-login-password --region ${var.region} --profile ${var.profile} | docker login --username AWS --password-stdin ${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.region}.amazonaws.com
-      echo "FROM alpine" | docker build -t ${aws_ecr_repository.worker.repository_url}:latest -
-      docker push ${aws_ecr_repository.worker.repository_url}:latest
+      set -euo pipefail
+      # Tags are IMMUTABLE: re-pushing an existing tag is rejected, so skip when it exists.
+      if OUT=$(aws ecr describe-images --repository-name ${aws_ecr_repository.worker.name} --image-ids imageTag=${var.image_tag} --region ${var.region} ${local.aws_profile_flag} 2>&1); then
+        echo "Image ${var.image_tag} already exists; nothing to push."
+        exit 0
+      elif ! echo "$OUT" | grep -q ImageNotFoundException; then
+        echo "$OUT" >&2
+        exit 1
+      fi
+      aws ecr get-login-password --region ${var.region} ${local.aws_profile_flag} | docker login --username AWS --password-stdin ${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.region}.amazonaws.com
+      echo "FROM alpine" | docker build -t ${aws_ecr_repository.worker.repository_url}:${var.image_tag} -
+      docker push ${aws_ecr_repository.worker.repository_url}:${var.image_tag}
     EOF
   }
   depends_on = [aws_ecr_repository.worker]
