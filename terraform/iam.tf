@@ -4,14 +4,14 @@
   Contents:
   - ECS Compute Roles:
     * Task Execution Role: Grants the ECS agent permissions to pull ECR images and route logs to CloudWatch.
-    * API Task Role: Grants the FastAPI containers specific application-level permissions (e.g., DynamoDB read/write).
-    * Agent Task Role: Grants AI workers permissions to read SQS, access Bedrock models, and update job statuses.
+    * API Task Role: Grants the FastAPI containers application-level permissions (jobs table read/write, S3 uploads, KMS).
+    * Agent Task Role: Grants AI workers permissions to consume the work queue, read documents from S3, invoke Bedrock models, and update job statuses.
   - Lambda Roles (VPC Integrated):
-    * Authorizer, Trigger & Consumer Roles: Configured with standard assume-role policies and explicitly attached to the AWS managed 'AWSLambdaVPCAccessExecutionRole' to allow them to create ENIs and execute inside private subnets.
+    * Authorizer, Trigger & Consumer Roles: Each has an inline policy and the AWS managed 'AWSLambdaVPCAccessExecutionRole' so the function can create ENIs and run inside private subnets. The functions depend on both.
   - EC2 Compute Profiles:
-    * Jump Box & NAT Instance Roles: Base EC2 roles wrapped in Instance Profiles to allow secure AWS API interactions (like writing CloudWatch logs) directly from the virtual machines.
+    * Jump Box & NAT Instance Roles: EC2 roles wrapped in Instance Profiles to allow writing CloudWatch logs from the virtual machines.
   - Telemetry Roles:
-    * VPC Flow Log Role: Allows the VPC service to assume this role to publish network traffic logs directly to CloudWatch.
+    * VPC Flow Log Role: Allows the VPC Flow Logs service to publish network traffic logs to CloudWatch.
 */
 
 // API Role
