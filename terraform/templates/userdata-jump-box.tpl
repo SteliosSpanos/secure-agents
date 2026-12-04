@@ -1,5 +1,10 @@
 #!/bin/bash
+set -euo pipefail
 set -x
+
+# AL2023 ships without rsyslog, which writes /var/log/secure and /var/log/messages
+dnf install -y rsyslog
+systemctl enable --now rsyslog
 
 # Install and configure CloudWatch Agent
 dnf install -y amazon-cloudwatch-agent
