@@ -2,12 +2,12 @@
   GitHub Actions CI/CD Pipeline Configuration (OIDC Integration)
   
   Contents:
-  - OIDC Identity Provider: Establishes a keyless, secure trust relationship between AWS and GitHub Actions using GitHub's TLS thumbprint.
-  - Strict Trust Policy: Restricts the 'sts:AssumeRoleWithWebIdentity' action exclusively to the 'SteliosSpanos/secure-agents' repository and specifically the 'main' branch.
+  - OIDC Identity Provider: Establishes a keyless trust relationship between AWS and GitHub Actions using GitHub's TLS certificate thumbprint.
+  - Strict Trust Policy: Restricts the 'sts:AssumeRoleWithWebIdentity' action to the 'SteliosSpanos/secure-agents' repository and specifically the 'main' branch.
   - Least-Privilege CI/CD Permissions: 
-    * ECR: Grants scoped access to upload image layers specifically to the 'api' and 'worker' repositories.
-    * ECS: Allows registering new task definitions and updating the designated ECS services.
-    * IAM PassRole: Safely permits passing the API/Worker execution and task roles strictly to 'ecs-tasks.amazonaws.com'.
+    * ECR: Registry login, plus scoped access to read, describe and push images in the 'api' and 'worker' repositories.
+    * ECS: Allows registering, describing and listing task definitions, and describing and updating the two ECS services.
+    * IAM PassRole: Permits passing the API task, agent task and execution roles only to 'ecs-tasks.amazonaws.com'.
     * SSM Parameter Store: Scoped access to read/write deployment variables under the '/agents/*' path.
 */
 
@@ -65,6 +65,8 @@ data "aws_iam_policy_document" "github_actions_permissions" {
     effect = "Allow"
     actions = [
       "ecr:BatchCheckLayerAvailability",
+      "ecr:BatchGetImage",
+      "ecr:DescribeImages",
       "ecr:PutImage",
       "ecr:InitiateLayerUpload",
       "ecr:UploadLayerPart",
@@ -92,9 +94,10 @@ data "aws_iam_policy_document" "github_actions_permissions" {
     effect = "Allow"
     actions = [
       "ecs:RegisterTaskDefinition",
-      "ecs:DescribeTaskDefinition"
+      "ecs:DescribeTaskDefinition",
+      "ecs:ListTaskDefinitions" // rollback.yml searches ACTIVE revisions for the target image
     ]
-    resources = ["*"] // ECS doesn't support resource-level scoping for these two actions 
+    resources = ["*"] // ECS doesn't support resource-level scoping for these actions
   }
 
   statement {
