@@ -43,9 +43,9 @@ A short walkthrough of the full request lifecycle, from requesting an upload slo
 **Backend:** Python 3.11 (FastAPI, boto3, pypdf) · Python 3.13 (AWS Lambda)
 **Infrastructure:** Terraform · AWS (ECS, ECR, CloudFront, EC2, KMS, S3, DynamoDB, Lambda, WAF, APIGW, CloudWatch, SQS, IAM, Bedrock) · Docker
 **Data & Messaging:** DynamoDB · SQS · S3
-**AI:** Amazon Bedrock (Claude 3 Haiku)
-**Security:** IAM (OIDC) · KMS · Lambda Authorizer (HMAC)
-**CI/CD:** GitHub Actions (OIDC auth, per-service pipelines, ECS smoke testing)
+**AI:** Amazon Bedrock (Claude Haiku 4.5)
+**Security:** IAM (OIDC) · KMS · Lambda Authorizer (SHA-256-hashed API keys)
+**CI/CD:** GitHub Actions (OIDC auth, per-service pipelines, deployment verification)
 
 ---
 
@@ -56,8 +56,8 @@ A short walkthrough of the full request lifecycle, from requesting an upload slo
 ├── .github/workflows/      # CI/CD: per-service lint/test/deploy + manual rollback
 ├── agent-api/              # FastAPI application v1.0.1 (Ingress & Status)
 ├── agent-worker/           # Python 3.11 worker (PDF Processing & Bedrock AI)
-├── bootstrap/              # Terraform for remote state (S3/DynamoDB)
-├── lambda-authorizer/      # Zero-Trust HMAC & Origin validation logic
+├── bootstrap/              # Terraform for remote state (S3 + KMS, S3 native locking)
+├── lambda-authorizer/      # SHA-256-hashed API key & origin validation logic
 ├── lambda-webhook-trigger/ # DynamoDB Stream consumer (Triggers notifications)
 ├── lambda-webhook-consumer/# Secure Webhook delivery (HMAC Signatures)
 ├── scripts/                # Management scripts (API Key & Webhook setup)
@@ -81,7 +81,7 @@ SecureAgents is built on a "Deny-by-Default" principle. Below are the key pillar
 
 - **Edge Protection:** Traffic first hits AWS WAF (Rate Limiting + Managed Rule Sets) and CloudFront.
 - **Native Header Validation:** API Gateway performs native `identity_source` checks for both the API Key and the `X-Origin-Verify` secret, rejecting unauthorized direct traffic before it even invokes the Lambda Authorizer.
-- **Secure Authorizer:** The Lambda Authorizer validates HMAC-based API keys against hashed records in DynamoDB, ensuring zero-knowledge storage of sensitive keys.
+- **Secure Authorizer:** The Lambda Authorizer validates SHA-256-hashed API keys against hashed records in DynamoDB, so raw keys are never stored.
 - **VPC Link:** API Gateway connects to an **Internal-Only Application Load Balancer** via a VPC Link, ensuring the ALB has no public DNS or IP address.
 
 ### 3. Application Resilience & S3 Hardening
@@ -93,9 +93,9 @@ SecureAgents is built on a "Deny-by-Default" principle. Below are the key pillar
 
 ### 4. Asynchronous Webhook Delivery
 
-- **Event-Driven:** Once a job is `COMPLETED`, a DynamoDB Stream triggers a Lambda to queue a notification.
-- **Guaranteed Delivery:** SQS handles retries for webhook deliveries, moving failed notifications to a Dead Letter Queue (DLQ) after 3 attempts.
-- **Cryptographic Security:** Every webhook delivery includes an **HMAC-SHA256 signature** (`X-SecureAgents-Signature`), allowing clients to verify that the notification originated from SecureAgents.
+- **Event-Driven:** Once a job is `COMPLETED`, a DynamoDB Stream triggers a Lambda to queue a notification. Failed records are retried from the stream (up to 10 times) before their batch is reported to the jobs-stream DLQ. Records behind a persistently failing one are not attempted, and can land in the DLQ with it once retries are exhausted.
+- **Guaranteed Delivery:** SQS handles retries for transient webhook delivery failures, moving the notification to a Dead Letter Queue (DLQ) after 3 attempts. Permanent failures are not retried: they are logged, dropped and alarmed.
+- **Cryptographic Security:** Every webhook delivery is signed with **HMAC-SHA256** (`X-SecureAgents-Signature-V2`, bound to a timestamp), allowing clients to verify that the notification originated from SecureAgents and to reject replays. See [Receiving Webhooks](#3-receiving-webhooks).
 
 ---
 
@@ -108,7 +108,7 @@ SecureAgents utilizes a four-phase asynchronous pipeline designed for zero-trust
 The client does not send documents to the API. Instead, they request a "secure ticket" to upload directly to S3.
 
 1. **Request:** Client sends `POST /api/v1/request-upload` with their `x-api-key`.
-2. **Double-Shield Validation:** WAF and API Gateway perform native header checks (`x-api-key` + `x-origin-verify`) before any compute is invoked.
+2. **Double-Shield Validation:** API Gateway's `identity_source` checks reject requests that are missing `x-api-key` or `x-origin-verify` before the Lambda Authorizer is invoked. The WAF contributes rate limiting and managed rule sets only; it does not inspect these headers.
 3. **Authorization:** A Lambda Authorizer verifies the key hash in DynamoDB and returns a secure `client_id` context.
 4. **Presigned Ticket:** The FastAPI backend initializes a job record and returns an **S3 Presigned POST URL** containing a set of `required_fields` (security tokens and metadata).
 
@@ -144,7 +144,7 @@ The system processes the document in a fully isolated, zero-egress environment.
 
 1. **Trigger:** S3 triggers an event notification to an SQS Work Queue.
 2. **Orchestration:** An AI Worker (Fargate) pulls the task and marks the job as `PROCESSING`.
-3. **Privacy-First Inference:** The worker extracts text and invokes **Claude 3 Haiku** via a VPC Endpoint. Data travels over the AWS private backbone, never the public internet.
+3. **Privacy-First Inference:** The worker extracts text and invokes **Claude Haiku 4.5** via a VPC Endpoint. Data travels over the AWS private backbone, never the public internet.
 4. **Finalization:** The summary is saved to DynamoDB, and the status moves to `COMPLETED`.
 
 ![Architecture Diagram 3](./assets/secure-agents-3.svg)
@@ -157,7 +157,8 @@ The client is notified instantly when their document is ready, completely elimin
 
 - **Event Trigger:** As soon as the AI Worker updates the job status, a **DynamoDB Stream** detects the `COMPLETED` state and fires an event.
 - **Event Routing:** A **Lambda Webhook Trigger** catches the stream event and pushes a notification message into an **SQS Webhook Queue**.
-- **Decoupled Processing:** A separate **Lambda Webhook Consumer** polls the SQS queue, pulling messages for final delivery. This decoupling allows for robust retry mechanisms and Dead Letter Queues (DLQs) if a client endpoint is unreachable.
+- **Stream Retries:** The trigger uses partial batch responses and stops at the first failed record (or when it is running out of time), so the stream resumes from that record. After 10 retries, the batch metadata goes to the **jobs-stream DLQ**. Records behind a persistently failing one are not attempted, and can land in the DLQ with it. The DLQ message holds no record data, so replay is only possible within the 24-hour stream retention.
+- **Decoupled Processing:** A separate **Lambda Webhook Consumer** polls the SQS queue, pulling messages for final delivery. This decoupling allows for robust retry mechanisms and Dead Letter Queues (DLQs) if a client endpoint is unreachable. The consumer (60 second timeout) takes batches of up to 5 messages and processes them in parallel; with at most 5 concurrent invocations, that is up to 25 simultaneous deliveries.
 
 #### Secure Delivery (Signed Webhooks)
 
@@ -169,7 +170,7 @@ To guarantee that the webhook is authentic and hasn't been intercepted or tamper
 
 #### Client Validation
 
-The client receives the `X-SecureAgents-Signature` header alongside the payload. By hashing the incoming body with their local copy of the `webhook_secret`, the client can perfectly verify the payload's origin and integrity before processing the AI-generated summary.
+The client verifies the `X-SecureAgents-Signature-V2` header against `X-SecureAgents-Timestamp` and the raw request body using their local copy of the `webhook_secret`, and rejects stale timestamps. The full header contract and a verification snippet are in [Receiving Webhooks](#3-receiving-webhooks).
 
 ![Architecture Diagram 4](./assets/secure-agents-4.svg)
 
@@ -186,8 +187,8 @@ SecureAgents is designed to be "Integration-Ready" for tools like **Make.com**, 
 
 ## Key Architectural Decisions (ADRs)
 
-1.  **Claude 3 Haiku (Amazon Bedrock):**
-    - **Decision:** Use `anthropic.claude-3-haiku-20240307-v1:0` via Bedrock.
+1.  **Claude Haiku 4.5 (Amazon Bedrock):**
+    - **Decision:** Use `eu.anthropic.claude-haiku-4-5-20251001-v1:0` via Bedrock.
     - **Why?** Haiku provides the optimal balance of speed, cost, and intelligence for high-density document summarization. It is significantly faster and more cost-effective than larger models while maintaining excellent instruction following.
 2.  **NAT Instances vs NAT Gateways:**
     - **Decision:** Use managed NAT Instances (t3.micro) for outbound traffic.
@@ -207,21 +208,23 @@ SecureAgents includes a comprehensive monitoring suite to ensure security and op
 
 ### 1. Centralized Logging
 
-All system logs are encrypted with Customer Managed Keys (CMKs) and retained for 30 days:
+CloudWatch log groups are encrypted with Customer Managed Keys (CMKs) and retained for 30 days. The S3, ALB and CloudFront access logs are stored in S3 buckets with AES256 (SSE-S3) encryption and expire after 90 days.
 
 - **API & Worker Logs:** Full application traces from ECS Fargate.
-- **VPC Flow Logs:** Captures all IP traffic within the VPC for security auditing.
-- **Audit Trails:** Specialized logs for **WAF (Edge)**, **API Gateway (Entry)**, and **S3 (Storage Access)**.
-- **Infrastructure Logs:** Boot logs for **NAT Instances** and **Jump Boxes**.
+- **VPC Flow Logs:** Captures rejected (`REJECT`) traffic only, for security auditing at lower cost.
+- **Audit Trails:** Specialized CloudWatch logs for **WAF (Edge)** and **API Gateway (Entry)**, plus S3 access logs for **S3 (Storage Access)**, the **ALB** and **CloudFront**. In the API Gateway log, the viewer address comes from the authorizer, so it is empty on rejected (`401`/`403`) requests.
+- **Infrastructure Logs:** NAT setup and system logs from the **NAT Instances**; authentication and system logs from the **Jump Boxes**.
 
 ### 2. Proactive Alerting (SNS)
 
 High-priority alerts are sent via SNS to the developer team:
 
-- **Security Alerts:** Triggered by an **Authorizer CloudFront/WAF bypass** (a request reaching the authorizer without a valid `X-Origin-Verify` header).
+- **Security Alerts:** Triggered by an **Authorizer CloudFront/WAF bypass** (a request carrying both identity-source headers but a wrong `X-Origin-Verify` value; requests missing either header get a `401` from API Gateway without invoking the authorizer and are not counted).
 - **Processing Failures:** Fires if the **Agent DLQ**, **Webhook DLQ**, or **Jobs Stream DLQ** receives a failed message.
-- **Infrastructure Health:** Alerts for **NAT Instance status check failures** or **High ALB 5XX error rates**.
+- **Infrastructure Health:** Alerts for **NAT Instance status check failures**, **no healthy API targets** behind the ALB, or **High ALB 5XX error rates** (from the containers or the ALB itself).
 - **Performance Bottlenecks:** Alerts for **High ALB Latency (>1s)** or **SQS Stalling** (messages older than 20 mins).
+- **Webhook Trigger:** Alerts on **Lambda invocation errors** or a stream **IteratorAge above 5 minutes**.
+- **Dropped Webhooks:** Fires when the webhook consumer permanently drops a delivery (the URL failed validation or the receiver rejected it). These never reach the Webhook DLQ.
 
 ### 3. Operational Dashboard
 
@@ -242,59 +245,69 @@ A centralized CloudWatch Dashboard provides real-time visibility into:
 | **NAT Instances**      | ~$14             | 2x t3.micro instances (one per AZ) vs ~$64 for NAT GW.                                                    |
 | **Load Balancing**     | ~$20             | Internal ALB base cost for high availability.                                                             |
 | **Database & Storage** | ~$5 - $10        | S3, DynamoDB, SQS (pay-per-request/GB) + Audit Logs.                                                      |
-| **AI (Bedrock)**       | Variable         | Billed per 1,000 tokens (Claude 3 Haiku is very cheap).                                                   |
+| **AI (Bedrock)**       | Variable         | Billed per 1,000 tokens (Claude Haiku 4.5 is very cheap).                                                   |
 | **Total Base**         | **~$160 - $210** | Production-grade security for less than $7.00/day.                                                        |
 
 ---
 
 ## Required Tools
 
-- **Terraform:** `>= 1.5`
+- **Terraform:** `>= 1.11`
 - **Python:** `3.11` (Workers) / `3.13` (Lambdas)
 - **AWS CLI:** `v2`
 - **Docker:** (For building images)
+
+**Bedrock model access:** Anthropic models require a one-time first-use form per account (organization management account for AWS Organizations), submitted from the Bedrock console model catalog or with the `PutUseCaseForModelAccess` API. Until it is submitted, Bedrock returns `AccessDenied` and jobs end up `FAILED`.
 
 ## Deployment
 
 **Phase 1: Bootstrap the Control Plane**
 
-1. Navigate to `bootstrap/`.
+1. Navigate to `bootstrap/` and set your AWS CLI profile in `terraform.tfvars` (`profile = "<name>"`). The file is git-ignored and the variable has no default.
 2. Run `terraform init` and `terraform apply`.
-3. Copy the backend configuration to `terraform/providers.tf`.
-   **Phase 2: Deploy the Application**
+3. In the `backend "s3"` block of `terraform/providers.tf`, set `bucket` to the `state_bucket_name` output, `kms_key_id` to the `backend_kms_key_arn` output, and `profile` / `region` to match your own.
+4. Back up `bootstrap/terraform.tfstate`. See [bootstrap/README.md](bootstrap/README.md).
 
-4. Navigate to `terraform/`.
-5. Run `terraform init` and `terraform apply`.
+**Phase 2: Deploy the Application**
+
+5. Navigate to `terraform/`.
+6. Set `email` (the alert recipient, required) in `terraform/terraform.tfvars`, then run `terraform init` and `terraform apply`.
 
 **Notes**
 
 - After the first `apply`, the ECS services' task definitions are owned by CI (`ignore_changes`), not Terraform. A later manual `apply` will not revert `agents-api-service` / `agents-worker-service` to the bootstrap placeholder image.
-- The document bucket, its access-log bucket, and the remote state bucket all have `prevent_destroy = true`. A `terraform destroy` of either root fails until that lifecycle block is removed by hand.
+- The first `apply` starts the API service on a placeholder image that exits immediately, so the ECS deployment circuit breaker marks that first deployment `FAILED`. This is expected until the first `deploy-api.yml` run replaces it with a real image. Until then the `<project_name>-alb-no-healthy-hosts` alarm may fire. The worker service starts with a desired count of 0, so it runs no placeholder task.
+- The bootstrap stack's `project_name` (default `secure-agents`) is intentionally independent of the main stack's (default `agents`); changing it would replace the state bucket.
+- Nothing sets `prevent_destroy` while the project is being built, and the state bucket sets `force_destroy = true`. Destroy `terraform/` before `bootstrap/`. Before storing data you cannot afford to lose, re-enable protection: uncomment the blocks in `terraform/s3.tf` and `bootstrap/main.tf`, and see [bootstrap/README.md](bootstrap/README.md#destroying).
+- Both `.terraform.lock.hcl` files are committed so every checkout resolves the same provider versions. Upgrade deliberately with `terraform init -upgrade`.
 
 ---
 
 ## GitHub Actions & CI/CD Pipeline
 
-Deployments are handled by four independent workflow files in `.github/workflows/`, split per-service so a change to one component doesn't rebuild or redeploy the other:
+CI/CD is handled by five workflow files in `.github/workflows/`. Deployments are split per-service so a change to one component doesn't rebuild or redeploy the other:
 
 | Workflow              | Trigger                                                     | Purpose                                                                                                                                              |
 | --------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `reusable-checks.yml` | Called by the two deploy workflows (not triggered directly) | Runs Ruff lint + format checks, and the pytest suite (with a 55% coverage floor, being raised as test coverage grows) for whichever service calls it |
-| `deploy-api.yml`      | Push to `main` touching `agent-api/**`                      | Builds, tests, and deploys the FastAPI service                                                                                                       |
-| `deploy-worker.yml`   | Push to `main` touching `agent-worker/**`                   | Builds, tests, and deploys the AI worker, including a real ECS smoke test before promoting                                                           |
+| `deploy-api.yml`      | Push to `main` touching `agent-api/**`; PRs run checks only | Builds, tests, and deploys the FastAPI service                                                                                                       |
+| `deploy-worker.yml`   | Push to `main` touching `agent-worker/**`; PRs run checks only | Builds, tests, and deploys the AI worker                                                           |
+| `checks-lambdas-scripts.yml` | Push or PR touching `lambda-*/**` or `scripts/**`    | Ruff lint + format and the pytest suites for the three Lambdas and `scripts/` (checks only, nothing is deployed)                                      |
 | `rollback.yml`        | Manual (`workflow_dispatch`) only                           | Redeploys a previous image for either service on demand                                                                                              |
 
 ### Build & Deploy Flow
 
-Each deploy workflow runs lint + tests, builds the Docker image, smoke-tests it locally (a clean import of the app with dummy config, catching broken dependencies or import errors before anything is pushed), pushes the image to ECR, then registers a new ECS task definition revision.
+Pull requests that touch a service, its own workflow file or `reusable-checks.yml` run only the lint + test checks; build, push and deploy happen only on `main`. Each deploy workflow runs lint + tests, builds the Docker image, pushes it to ECR (skipping both if the commit's tag already exists), registers a new ECS task definition revision and deploys it to the service.
 
-For the worker specifically, that new revision is **run as a real ECS task before the live service is ever pointed at it**. It must stay healthy in the real network and IAM context for 20 seconds, or the deploy stops there and the currently running service is left untouched. Only a task definition revision that has passed this check gets promoted to `agents-worker-service`.
+The workflow then waits for service stability and checks that the service's `PRIMARY` deployment is the revision it just registered, so a circuit-breaker rollback fails the job. The worker service scales to 0 when idle, so a successful worker deploy does not by itself prove that a worker task starts.
 
 ### Image Tagging & Rollback
 
 ECR repositories use `IMMUTABLE` tags. Once an image is pushed under a tag (the git commit SHA), that tag can never be repointed to different content, closing off a class of supply-chain attack where a tag is silently swapped after deployment. Because tags can't move, "what's currently live and known-good" is tracked separately: each successful deploy writes its SHA to an SSM Parameter (`/agents/api/last-stable-sha`, `/agents/worker/last-stable-sha`).
 
 To roll back, run the **Rollback** workflow manually from the Actions tab, choose `api` or `worker`, and optionally provide a specific SHA. Leaving it blank rolls back to whatever SHA is currently recorded in SSM.
+
+The rollback first looks for an existing ACTIVE task definition revision that already runs the target image and redeploys a copy of it, so environment, secrets and resource settings roll back together with the image (the re-registered copy also becomes the family's latest revision, which the next deploy templates from). If no such revision exists any more, it falls back to swapping the image into the latest revision and prints a workflow warning: in that case only the image is rolled back, not the other task settings.
 
 ### Authentication
 
@@ -304,24 +317,39 @@ All workflows authenticate to AWS via OIDC federation (`GithubActionsRole`) — 
 
 ## Operational Runbooks
 
-### 1. Rotating Client API Keys & Webhooks
+### 1. Managing Client API Keys & Webhooks
 
-Use the management script to generate or revoke access:
+Use the management script to generate, rotate or revoke access. It honours `AWS_REGION` (default `eu-central-1`) and `API_KEYS_TABLE` (default `agents_APIKeys`).
 
 ```bash
 # Generate a new key with an optional webhook
 python scripts/client_script.py --generate --client-id "ClientName" --webhook-url "https://api.client.com/webhook"
 
+# Issue a new key for an existing client (re-activates it, clears any pending expiry)
+python scripts/client_script.py --rotate --client-id "ClientName"
+
+# Same, and also replace the webhook URL and generate a new webhook secret
+python scripts/client_script.py --rotate --client-id "ClientName" --webhook-url "https://api.client.com/webhook"
+
 # Deactivate a key (schedules deletion in 90 days)
 python scripts/client_script.py --deactivate --key "ak_live_..."
 ```
 
+- `--generate` refuses to overwrite an existing client and fails with `client already exists; use --rotate or deactivate`. `--rotate` fails if the client does not exist.
+- `--rotate` keeps the existing webhook URL and secret unless `--webhook-url` is given. The new API key (and secret, if generated) is printed once; it cannot be recovered afterwards.
+- Webhook URLs must be `https`, at most 2048 characters, contain only printable ASCII without spaces or backslashes, have no embedded credentials and must not be a private, loopback, link-local or otherwise non-public IP literal. Hostnames are not resolved by the script; the delivery Lambda re-validates (and pins) the resolved addresses on every call. Deliveries to URLs that fail are dropped without retry, logged and alarmed.
+- The API keys table denies every principal that does not come through the VPC endpoint, except the account root and the ARNs in `admin_principal_arns`. Run the script as one of those.
+- Any operator principal that runs Terraform must be listed in `admin_principal_arns` by its exact IAM role ARN, otherwise refreshing the table resources fails. For IAM Identity Center (SSO) the ARN has the form `arn:aws:iam::<acct>:role/aws-reserved/sso.amazonaws.com/<region>/AWSReservedSSO_<PermSet>_<hash>`; `aws sts get-caller-identity` shows the assumed-role form without that path, so take the real ARN from `aws iam list-roles`. The first addition has to be applied by a principal that is already exempt (root or an ARN already in `admin_principal_arns`).
+
 ### 2. Monitoring Webhook Failures
 
-If webhooks fail to deliver, they move to the `agents-webhook-dlq`.
+Transient delivery failures are retried and, after 3 receives, move to the `agents-webhook-dlq` (`<project_name>-webhook-dlq-alarm`). Permanent failures never reach it: the consumer drops them, logs a message starting with `WEBHOOK_DELIVERY_DROPPED` (with the client ID and reason) and `<project_name>-webhook-delivery-dropped-alarm` fires.
 
 - **Check DLQ:** `aws sqs receive-message --queue-url <WEBHOOK_DLQ_URL>`
-- **Check Logs:** `aws logs tail /aws/lambda/agents-webhook-consumer --follow`
+- **Check Logs:** `aws logs tail /aws/lambda/agents-webhook-consumer --follow` (structured JSON; the log text is in `message`, exception details in `errorType`, `errorMessage` and `stackTrace`)
+- **Find Dropped Deliveries:** `aws logs tail /aws/lambda/agents-webhook-consumer --since 1d --filter-pattern '{ $.message = "WEBHOOK_DELIVERY_DROPPED*" }'`
+
+If notifications never reach the webhook queue, check the `<project_name>-webhook-trigger-errors`, `<project_name>-webhook-trigger-iterator-age` and `<project_name>-jobs-stream-dlq-alarm` alarms and tail `/aws/lambda/agents-webhook-trigger`. Messages in the jobs-stream DLQ only identify the failed batch (shard and sequence numbers); read those records from the stream and replay them within its 24-hour retention.
 
 ### 3. Rotating the CloudFront origin secret
 
@@ -339,6 +367,28 @@ This regenerates the secret, updates the CloudFront distribution's custom origin
 aws logs tail /aws/lambda/<authorizer-function-name> --follow
 ```
 
+### 4. Replacing NAT / jump-box instances
+
+The NAT and jump-box instances ignore changes to `ami` and `user_data` (and `user_data_replace_on_change = false`), so a Terraform apply never replaces them as a side effect: replacing a NAT instance cuts egress for its whole AZ. Pending AMI or user-data changes only take effect when you replace the instances explicitly, one AZ at a time:
+
+```bash
+# NAT instance for AZ 1 first
+terraform apply -replace='aws_instance.nat_instance["az1"]'
+```
+
+1. Wait for the apply to finish, then confirm the `<project_name>-nat-down-az1` CloudWatch alarm returns to `OK` and that the `/aws/ec2/<project_name>-nat-instance` log group shows the new instance's `nat-setup` output completing.
+2. Confirm egress works again (for example a Fargate task or the jump box reaching a public endpoint) before touching the other AZ.
+3. Repeat with `aws_instance.nat_instance["az2"]`, then, if needed, `aws_instance.jump_box["az1"]` and `aws_instance.jump_box["az2"]`.
+
+Expect a few minutes without egress in the AZ being replaced; webhook deliveries that fail in that window are retried by SQS. The Elastic IPs are re-attached to the new instances. NAT instances accept SSH only from the jump boxes, so the generated `terraform/.ssh/config` reaches `nat-instance-<az>` at its private IP through `ProxyJump jump-box-<az>` (for example `ssh -F .ssh/config nat-instance-az1` from `terraform/`). It uses a `HostKeyAlias` that includes the instance id, so a new host key does not clash with `known_hosts`; if you connected some other way, clear the stale entry with `ssh-keygen -R <address> -f terraform/.ssh/known_hosts`.
+
+### 5. Known gap: jobs stuck in `PROCESSING`
+
+There is no reaper for jobs left in `PROCESSING`. If a worker dies without releasing its lock and the SQS message then exhausts its receives (3), the message lands in the Agent DLQ while the job row stays `PROCESSING` and clients polling it never see a terminal state.
+
+- **Detect:** the `<project_name>-dlq-alarm` (Agent DLQ) fires; look for `PROCESSING` rows whose `lock_expires_at` is in the past.
+- **Remediate:** redrive the DLQ with `aws sqs start-message-move-task --source-arn <agent-dlq-arn>`. A redelivered message reclaims the expired lease (`acquire_job_lock`) and finishes or fails the job. If you do nothing, the row is removed by its 30-day TTL.
+
 ---
 
 ## API Reference
@@ -350,14 +400,20 @@ aws logs tail /aws/lambda/<authorizer-function-name> --follow
 **Headers:**
 
 - `x-api-key: <your-api-key>`
-- `x-origin-verify: <your-origin-token>`
-  **Body:**
+
+Do not send `x-origin-verify`: CloudFront injects it on the way to the origin, and requests that reach the origin without it are rejected.
+
+**Body:**
 
 ```json
 {
   "filename": "document.pdf"
 }
 ```
+
+`filename` must end in `.pdf` and be 1 to 255 characters; anything else is rejected (`400`/`422`).
+
+Check the progress of a job with `GET /api/v1/jobs/{job_id}` (same `x-api-key` header). The `status` is one of `PENDING_UPLOAD`, `PROCESSING`, `COMPLETED` or `FAILED`; `result` holds the summary once `COMPLETED`.
 
 ### 2. Uploading the File (Direct to S3)
 
@@ -374,21 +430,57 @@ You must perform a `multipart/form-data` POST request to the S3 URL.
 
 ### 3. Receiving Webhooks
 
-Your endpoint will receive a `POST` request once the AI pipeline finishes processing:
+Your endpoint receives a `POST` once a job reaches `COMPLETED`. Only `JOB_COMPLETED` is ever sent; there is no webhook for failed jobs, so a `FAILED` job is only visible by polling `GET /api/v1/jobs/{job_id}`.
 
 **Headers:**
 
-- `X-SecureAgents-Signature: <hmac-sha256-hash>` (Note: validate this hash using your webhook secret to ensure the payload came from our system)
-  **Body:**
+| Header                        | Value                                                                                          |
+| ----------------------------- | ---------------------------------------------------------------------------------------------- |
+| `X-SecureAgents-Signature-V2` | Hex HMAC-SHA256 of `"<timestamp>." + raw_body`, keyed with your `webhook_secret`. Use this one. |
+| `X-SecureAgents-Timestamp`    | Unix time in seconds, set freshly on every delivery attempt.                                   |
+| `X-SecureAgents-Signature`    | Legacy: hex HMAC-SHA256 of the raw body only. Kept for existing receivers; it is replayable.   |
+| `X-Webhook-Delivery-ID`       | `evt_<job_id>`. Identical across retries and duplicate deliveries of the same job.             |
+
+**Body:**
 
 ```json
 {
   "event": "JOB_COMPLETED",
+  "client_id": "your-client-id",
   "job_id": "uuid",
   "status": "COMPLETED",
-  "result_summary": "..."
+  "summary": "..."
 }
 ```
+
+**Verifying a delivery (Python):**
+
+```python
+import hashlib
+import hmac
+import time
+
+
+def verify(secret: str, raw_body: bytes, headers: dict) -> bool:
+    timestamp = headers["X-SecureAgents-Timestamp"]
+    if abs(time.time() - int(timestamp)) > 300:
+        return False  # stale or replayed
+    expected = hmac.new(
+        secret.encode(), f"{timestamp}.".encode() + raw_body, hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected, headers["X-SecureAgents-Signature-V2"])
+```
+
+Verify against the raw bytes you received, not a re-serialized JSON object.
+
+**Delivery contract:**
+
+- Respond with a `2xx` quickly: each attempt has a total deadline of 10 seconds, covering DNS lookup, connection, TLS handshake, sending the request and receiving the response headers.
+- Deliveries run in parallel, up to 25 at once, so your endpoint must accept concurrent requests. Do not rely on ordering.
+- Deliveries are at-least-once: SQS redelivery and DynamoDB stream retries can both produce duplicates. Deduplicate on `X-Webhook-Delivery-ID`.
+- `3xx` and `4xx` responses (except `408` and `429`) are treated as permanent: the delivery is logged, dropped and alarmed, not retried. Redirects are never followed. The same applies to a URL that fails validation, including a hostname that does not exist or resolves to a non-public address.
+- `5xx`, `408`, `429`, invalid HTTP responses, temporary DNS failures, connection or TLS errors and timeouts are retried, up to 3 receives in total, after which the message moves to the webhook DLQ.
+- A notification that cannot be queued within the 10 stream retries is not sent automatically: the jobs-stream DLQ keeps only batch metadata, and an operator has to replay it within the 24-hour stream retention. This includes notifications queued behind a persistently failing record: they are not attempted, and can land in the DLQ with it once retries are exhausted.
 
 ---
 
@@ -396,7 +488,7 @@ Your endpoint will receive a `POST` request once the AI pipeline finishes proces
 
 - **Jobs Table:** A job record is written with a **7-day TTL** at upload time (long enough to outlive the 4-day SQS retention window, so a delayed pickup can never find its own record already gone), then extended to **30 days** once the worker picks it up.
 - **S3 Storage:** Documents are automatically purged after **30 days**.
-- **Audit Logs:** Retained for **90 days**.
+- **Logs:** S3, ALB and CloudFront access logs are retained for **90 days**; CloudWatch logs for **30 days**.
 - **Point-In-Time Recovery:** Enabled for all DynamoDB tables.
 
 ---

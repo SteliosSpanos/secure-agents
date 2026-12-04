@@ -5,7 +5,7 @@
 ## Requirements
 
 - Python 3.10+ and `boto3`
-- AWS credentials for a principal allowed past the table's VPC-only policy: account root, `GithubActionsRole`, or an ARN listed in the Terraform variable `admin_principal_arns`
+- AWS credentials for a principal allowed past the table's VPC-only policy: account root, or an ARN listed in the Terraform variable `admin_principal_arns`
 
 | Variable         | Default          |
 | ---------------- | ---------------- |
