@@ -4,10 +4,10 @@
   Contents:
   - API Keys Table Key: Encrypts auth credentials stored in the API Keys DynamoDB table.
   - Jobs Table Key: Encrypts sensitive client document data within the Jobs DynamoDB table.
-  - Shared Key: A versatile key utilized for encrypting S3 buckets, SQS queues, ECR repositories, and standard CloudWatch log groups.
-  - WAF Log Key: Provisioned specifically in the global region (us-east-1) to encrypt global Web Application Firewall (WAF) logs.
+  - Shared Key: Encrypts the main S3 bucket, SQS queues, ECR repositories, the SNS alerts topic, and the regional CloudWatch log groups.
+  - WAF Log Key: Provisioned in us-east-1 to encrypt the Web Application Firewall (WAF) log group.
   - EBS Key: Dedicated key to encrypt the Elastic Block Store (EBS) root volumes for the EC2 Jump Boxes and NAT Instances.
-  - Security Standards: All keys are provisioned with automated key rotation enabled, a strict 30-day deletion window, custom least-privilege IAM policies, and friendly aliases.
+  - Security Standards: All keys are provisioned with automated key rotation enabled, a 30-day deletion window, custom key policies (see data.tf), and aliases.
 */
 
 // API Keys Table Key
