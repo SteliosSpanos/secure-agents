@@ -183,3 +183,12 @@ def test_generate_presigned_upload_wraps_unexpected_error():
 
         with pytest.raises(RuntimeError, match="unexpected"):
             aws_client.generate_presigned_upload(CLIENT_ID, JOB_ID, "key.pdf")
+
+
+def test_presigned_upload_uses_regional_s3_host():
+    """The global S3 host redirects POSTs to new buckets, which breaks uploads."""
+    upload = aws_client.generate_presigned_upload(CLIENT_ID, JOB_ID, "a/b.pdf")
+
+    assert upload["url"] == (
+        f"https://{settings.S3_BUCKET_NAME}.s3.{settings.AWS_REGION}.amazonaws.com/"
+    )

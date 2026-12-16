@@ -35,7 +35,12 @@ class UserInputError(Exception):
 
 try:
     session = boto3.Session()
-    s3_client = session.client("s3", config=aws_config)
+    # The global S3 host answers POSTs to a new bucket with a 307 redirect.
+    s3_client = session.client(
+        "s3",
+        endpoint_url=f"https://s3.{settings.AWS_REGION}.amazonaws.com",
+        config=aws_config.merge(Config(s3={"addressing_style": "virtual"})),
+    )
     dynamodb = session.resource("dynamodb", config=aws_config)
     jobs_table = dynamodb.Table(settings.JOBS_TABLE_NAME)
 except Exception:
