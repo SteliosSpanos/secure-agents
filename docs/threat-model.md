@@ -112,7 +112,7 @@ No risk is currently rated High.
 | ID | Risk | Planned fix |
 | -- | ---- | ----------- |
 | R-11 | The webhook delivery Lambda must read each secret to sign with it, and a captured delivery can be replayed for 300 seconds. Receivers should ignore repeated `X-Webhook-Delivery-ID` values. *Accepted* | |
-| R-14 | A crashed worker can leave a job in `PROCESSING`. A person follows [runbook 5](runbooks.md#5-known-gap-jobs-stuck-in-processing) when `dlq-alarm` fires. *Accepted* | |
+| R-14 | A crashed worker can leave a job in `PROCESSING`. A person follows [runbook 5](runbooks.md#5-recovering-jobs-stuck-in-processing) when `dlq-alarm` fires. *Accepted* | |
 | R-15 | The origin secret is visible in Lambda settings and Terraform state. *Accepted* | |
 | R-19 | Uploads are not scanned for malware. They are never served to anyone. *Accepted* | |
 
