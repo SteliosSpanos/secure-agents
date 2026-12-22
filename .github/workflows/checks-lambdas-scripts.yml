@@ -6,6 +6,8 @@ on:
     paths:
       - "lambda-*/**"
       - "scripts/**"
+      - "pyproject.toml"
+      - "uv.lock"
       - ".github/workflows/checks-lambdas-scripts.yml"
 
   pull_request:
@@ -13,6 +15,8 @@ on:
     paths:
       - "lambda-*/**"
       - "scripts/**"
+      - "pyproject.toml"
+      - "uv.lock"
       - ".github/workflows/checks-lambdas-scripts.yml"
 
 permissions:
@@ -57,14 +61,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.13.9"
           python-version: "3.13"
-
-      - name: Install test dependencies
-        run: pip install boto3 pytest==8.3.3
+          require-checksums: true
 
       - name: Run tests
         working-directory: ${{ matrix.lambda }}
-        run: python -m pytest -v
+        run: uv run --locked pytest -v

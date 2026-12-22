@@ -75,7 +75,7 @@ The design is analysed with STRIDE and mapped to the OWASP API, LLM and CI/CD To
 **Infrastructure:** Terraform, Docker, ECS Fargate, API Gateway, CloudFront, WAF, VPC endpoints
 **Data & messaging:** S3, DynamoDB, SQS
 **AI:** Amazon Bedrock (Claude Haiku 4.5)
-**CI/CD:** GitHub Actions with OIDC, pip-audit, Checkov, zizmor, CodeQL, Dependabot
+**CI/CD:** GitHub Actions with OIDC, uv, pip-audit, Checkov, zizmor, CodeQL, Dependabot
 
 ```text
 .
@@ -88,7 +88,9 @@ The design is analysed with STRIDE and mapped to the OWASP API, LLM and CI/CD To
 ├── lambda-webhook-trigger/ # DynamoDB stream to webhook queue
 ├── lambda-webhook-consumer/# Signed webhook delivery
 ├── scripts/                # API key and webhook management
-└── terraform/              # Main infrastructure
+├── terraform/              # Main infrastructure
+├── pyproject.toml          # Test and script dependencies (Python 3.13)
+└── uv.lock                 # Each service has its own pyproject.toml and uv.lock
 ```
 
 ---
@@ -97,14 +99,11 @@ The design is analysed with STRIDE and mapped to the OWASP API, LLM and CI/CD To
 
 Deploying needs an AWS account, Terraform 1.11 or later, Docker and the AWS CLI, and costs roughly $160 to $210 per month. Follow the [deployment guide](docs/deployment.md).
 
-To run the tests locally (Python 3.11):
+To run the tests locally, install [uv](https://docs.astral.sh/uv/). It picks the Python version and installs the locked dependencies for each project:
 
 ```bash
-python -m venv venv && source venv/bin/activate
-pip install -r agent-api/requirements-test.txt -r agent-worker/requirements-test.txt
-
 for d in agent-api agent-worker lambda-authorizer lambda-webhook-trigger lambda-webhook-consumer scripts; do
-  (cd "$d" && python -m pytest -q)
+  (cd "$d" && uv run --locked pytest -q)
 done
 ```
 

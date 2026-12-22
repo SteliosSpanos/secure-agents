@@ -24,7 +24,7 @@ How the system compares with three OWASP lists. **Covered** means the main risk 
 | 1 Prompt Injection | Partial | Not prevented, but impact is limited: no tools, no secrets (R-05) |
 | 2 Sensitive Information Disclosure | Covered | One document per request. Bedrock [does not share prompts](https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html) with model providers |
 | 3 Excessive Agency | Covered | The model can only return text |
-| 4 Supply Chain | Partial | Model version fixed by IAM; Python packages are the weaker part (R-01, R-12) |
+| 4 Supply Chain | Partial | Model version fixed by IAM; Python packages are hash-locked, but scans do not stop a deploy (R-01, R-12) |
 | 5 Data and Model Poisoning | Not applicable | No training |
 | 6 Unbounded Consumption | Partial | Input, output and worker limits, no client quota (R-04) |
 | 7 Misinformation | Partial | Summaries are not checked for accuracy (R-05) |
@@ -39,7 +39,7 @@ Only the [entries](https://owasp.org/www-project-top-10-ci-cd-security-risks/) m
 | Risk | Status | Why |
 | ---- | ------ | --- |
 | 1 Insufficient Flow Control | Gap | `main` deploys without approval (R-03) |
-| 3 Dependency Chain Abuse | Partial | Pinned versions and scanning (R-01, R-12) |
+| 3 Dependency Chain Abuse | Partial | Hash-locked versions and scanning (R-01, R-12) |
 | 4 Poisoned Pipeline Execution | Covered | Pull requests cannot get AWS access |
 | 6 Insufficient Credential Hygiene | Covered | No stored AWS keys; GitHub secret scanning is on |
 | 9 Improper Artifact Integrity Validation | Partial | Immutable image tags, but images are not signed (R-12) |

@@ -6,13 +6,13 @@ Alarm names start with the project name (default `agents`).
 
 ```bash
 # New client (webhook is optional)
-python scripts/client_script.py --generate --client-id "ClientName" --webhook-url "https://api.client.com/webhook"
+uv run scripts/client_script.py --generate --client-id "ClientName" --webhook-url "https://api.client.com/webhook"
 
 # New API key; keeps the webhook. Add --webhook-url to replace the URL and secret too
-python scripts/client_script.py --rotate --client-id "ClientName"
+uv run scripts/client_script.py --rotate --client-id "ClientName"
 
 # Deactivate a key
-python scripts/client_script.py --deactivate --key "ak_live_..."
+uv run scripts/client_script.py --deactivate --key "ak_live_..."
 ```
 
 - Keys and secrets are shown only once.

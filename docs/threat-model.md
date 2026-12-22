@@ -98,7 +98,7 @@ No risk is currently rated High.
 | R-07 | Terraform sets up no CloudTrail or GuardDuty, and the gateway log lacks the request path | Add them |
 | R-09 | Deletion protection is off. *Accepted until real data is stored* | Turn on `prevent_destroy` |
 | R-10 | API keys never expire, and rotation cuts off the old key at once | Two active keys per client |
-| R-12 | Indirect Python dependencies are not locked, and image scan results do not stop a deploy | Lock file with hashes, scan gate |
+| R-12 | Image scan results do not stop a deploy. *Python dependencies are now locked with hashes* | Scan gate |
 | R-16 | Deleted documents stay recoverable for about 30 more days, and clients cannot request deletion | Shorter retention, delete endpoint |
 | R-18 | API keys and summaries travel over HTTP between the gateway and the API, inside the VPC | Remove the key at the gateway, TLS on the load balancer |
 | R-20 | A compromised API container could see incoming API keys and read or change any job, which could trigger a false signed webhook | Remove the key at the gateway, narrower permissions |

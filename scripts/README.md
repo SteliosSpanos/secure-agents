@@ -4,7 +4,7 @@
 
 ## Requirements
 
-- Python 3.10+ and `boto3`
+- [uv](https://docs.astral.sh/uv/), or Python 3.10+ with `boto3` (then use `python` instead of `uv run`)
 - AWS credentials for a principal allowed past the table's VPC-only policy: account root, or an ARN listed in the Terraform variable `admin_principal_arns`
 
 | Variable         | Default          |
@@ -18,16 +18,16 @@ Run from the repository root.
 
 ```bash
 # Create a client (webhook is optional)
-python scripts/client_script.py --generate --client-id "ClientName" --webhook-url "https://api.client.com/webhook"
+uv run scripts/client_script.py --generate --client-id "ClientName" --webhook-url "https://api.client.com/webhook"
 
 # New key for an existing client; re-activates it and keeps the webhook
-python scripts/client_script.py --rotate --client-id "ClientName"
+uv run scripts/client_script.py --rotate --client-id "ClientName"
 
 # Same, and replace the webhook URL and secret
-python scripts/client_script.py --rotate --client-id "ClientName" --webhook-url "https://api.client.com/webhook"
+uv run scripts/client_script.py --rotate --client-id "ClientName" --webhook-url "https://api.client.com/webhook"
 
 # Revoke a key; the record is scheduled for deletion in 90 days
-python scripts/client_script.py --deactivate --key "ak_live_..."
+uv run scripts/client_script.py --deactivate --key "ak_live_..."
 ```
 
 Exit codes: `0` success, `1` operation failed, `2` invalid arguments.
@@ -50,6 +50,5 @@ Exit codes: `0` success, `1` operation failed, `2` invalid arguments.
 ## Tests
 
 ```bash
-pip install boto3 pytest
-cd scripts && python -m pytest -v
+cd scripts && uv run --locked pytest -v
 ```
