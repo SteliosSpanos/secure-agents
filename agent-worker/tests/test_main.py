@@ -9,7 +9,7 @@ from app import aws_clients, locking, pdf_extraction, summarizer
 from app import main as worker
 
 
-def _s3_message(key="c1/uploads/j1/doc.pdf", receipt="rh-1", receive_count=1):
+def _s3_message(key="c1/uploads/j1/document.pdf", receipt="rh-1", receive_count=1):
     return {
         "ReceiptHandle": receipt,
         "Attributes": {"ApproximateReceiveCount": str(receive_count)},
@@ -68,7 +68,9 @@ def stub_extraction(monkeypatch):
     """Lets process_document run for real (real lock extension against moto)
     with PDF extraction and SQS visibility stubbed out."""
     monkeypatch.setattr(
-        pdf_extraction, "extract_text_from_s3_pdf", lambda bucket, key: "legal text"
+        pdf_extraction,
+        "extract_text_from_s3_pdf",
+        lambda bucket, key, job_id: "legal text",
     )
     monkeypatch.setattr(worker, "extend_sqs_visibility", lambda *a, **k: None)
 
@@ -262,6 +264,34 @@ def test_truncated_summary_gets_exact_prefix_with_single_space(
     )
 
 
+def test_truncation_log_has_job_id_not_key(monkeypatch, caplog):
+    monkeypatch.setattr(locking, "extend_job_lock", lambda *a, **k: None)
+    monkeypatch.setattr(worker, "extend_sqs_visibility", lambda *a, **k: None)
+    monkeypatch.setattr(worker, "write_heartbeat", lambda: None)
+    monkeypatch.setattr(
+        pdf_extraction,
+        "extract_text_from_s3_pdf",
+        lambda bucket, key, job_id: "x" * (worker.settings.CHAR_LIMIT + 1),
+    )
+    monkeypatch.setattr(summarizer, "summarize", lambda text: "a summary")
+
+    worker.process_document(
+        "c1", "j1", "owner", "bucket", "c1/uploads/j1/secret-merger.pdf", "rh-1"
+    )
+
+    assert "Document for job j1 exceeds limit" in caplog.text
+    assert "secret-merger" not in caplog.text
+
+
+def test_malformed_key_log_has_part_count_not_key(caplog):
+    record = {"s3": {"bucket": {"name": "bucket"}, "object": {"key": "c1/secret.pdf"}}}
+
+    assert worker.handle_record(record, "rh-1", False) is True
+
+    assert "Malformed S3 key with 2 part(s)" in caplog.text
+    assert "secret" not in caplog.text
+
+
 def test_multi_record_sqs_message_processes_both_jobs_one_delete(
     driven_worker, mock_jobs_table
 ):
@@ -272,7 +302,7 @@ def test_multi_record_sqs_message_processes_both_jobs_one_delete(
         Item={"client_id": "c1", "job_id": "j2", "status": "PENDING_UPLOAD"}
     )
     driven_worker.state["message"] = _s3_message_multi(
-        ["c1/uploads/j1/doc.pdf", "c1/uploads/j2/doc.pdf"]
+        ["c1/uploads/j1/document.pdf", "c1/uploads/j2/document.pdf"]
     )
 
     with patch.object(
@@ -384,7 +414,9 @@ def test_extend_job_lock_called_before_extend_sqs_visibility(monkeypatch):
         worker, "extend_sqs_visibility", lambda *a, **k: call_order.append("visibility")
     )
     monkeypatch.setattr(
-        pdf_extraction, "extract_text_from_s3_pdf", lambda bucket, key: "legal text"
+        pdf_extraction,
+        "extract_text_from_s3_pdf",
+        lambda bucket, key, job_id: "legal text",
     )
     monkeypatch.setattr(summarizer, "summarize", lambda text: "a summary")
 
@@ -488,7 +520,7 @@ def test_real_sigterm_during_extraction_rescues_job_and_exits_cleanly(
     previous = signal.getsignal(signal.SIGTERM)
     signal.signal(signal.SIGTERM, worker.handle_sigterm)
 
-    def extract_then_sigterm(bucket, key):
+    def extract_then_sigterm(bucket, key, job_id):
         os.kill(os.getpid(), signal.SIGTERM)
         time.sleep(2)
         return "never reached"
@@ -521,7 +553,7 @@ def test_shutdown_with_lost_lock_does_not_touch_visibility(
     )
     monkeypatch.setattr(worker, "extend_sqs_visibility", lambda *a, **k: None)
 
-    def extract_then_lose_lock(bucket, key):
+    def extract_then_lose_lock(bucket, key, job_id):
         # Another worker reclaims the job, then SIGTERM interrupts us.
         mock_jobs_table.update_item(
             Key={"client_id": "c1", "job_id": "j1"},
@@ -547,7 +579,7 @@ def test_shutdown_raised_in_generic_error_revert_path_is_still_rescued(
     _seed_pending(mock_jobs_table)
     monkeypatch.setattr(worker, "extend_sqs_visibility", lambda *a, **k: None)
 
-    def boom(bucket, key):
+    def boom(bucket, key, job_id):
         raise RuntimeError("transient")
 
     monkeypatch.setattr(pdf_extraction, "extract_text_from_s3_pdf", boom)
@@ -573,7 +605,7 @@ def test_raw_extraction_timeout_marks_failed_and_deletes_message(
     _seed_pending(mock_jobs_table)
     monkeypatch.setattr(worker, "extend_sqs_visibility", lambda *a, **k: None)
 
-    def timeout(bucket, key):
+    def timeout(bucket, key, job_id):
         raise pdf_extraction.PDFExtractionTimeoutError("late alarm")
 
     monkeypatch.setattr(pdf_extraction, "extract_text_from_s3_pdf", timeout)

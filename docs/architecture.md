@@ -53,7 +53,7 @@ sequenceDiagram
     end
     LA-->>GW: isAuthorized = true, client_id
     GW->>API: Via VPC Link and internal ALB, overwriting x-client-id
-    API->>API: Validate filename, build object key from client_id
+    API->>API: Check the .pdf filename, build object key from client_id and job_id
     API->>J: Create job as PENDING_UPLOAD
     API-->>C: 202 with presigned POST (valid 30 minutes)
 ```

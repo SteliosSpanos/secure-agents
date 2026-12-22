@@ -64,7 +64,7 @@ The design is analysed with STRIDE and mapped to the OWASP API, LLM and CI/CD To
 | [Architecture](docs/architecture.md) | Request lifecycle, isolation layers, monitoring |
 | [API reference](docs/api-reference.md) | Endpoints, uploads, receiving and verifying webhooks |
 | [Deployment & CI/CD](docs/deployment.md) | Setup, pipelines, security scanning, rollback, monthly costs |
-| [Runbooks](docs/runbooks.md) | API keys, rotating the CloudFront origin secret, NAT and jump-box replacement, failures, incidents |
+| [Runbooks](docs/runbooks.md) | API keys, rotating the CloudFront origin secret, NAT replacement and access, failures, incidents |
 | [Design decisions](docs/decisions.md) | Why these services were chosen |
 
 ---

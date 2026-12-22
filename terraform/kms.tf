@@ -6,7 +6,7 @@
   - Jobs Table Key: Encrypts sensitive client document data within the Jobs DynamoDB table.
   - Shared Key: Encrypts the main S3 bucket, SQS queues, ECR repositories, the SNS alerts topic, and the regional CloudWatch log groups.
   - WAF Log Key: Provisioned in us-east-1 to encrypt the Web Application Firewall (WAF) log group.
-  - EBS Key: Dedicated key to encrypt the Elastic Block Store (EBS) root volumes for the EC2 Jump Boxes and NAT Instances.
+  - EBS Key: Dedicated key to encrypt the Elastic Block Store (EBS) root volumes for the EC2 NAT Instances.
   - Security Standards: All keys are provisioned with automated key rotation enabled, a 30-day deletion window, custom key policies (see data.tf), and aliases.
 */
 

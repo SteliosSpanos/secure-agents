@@ -5,7 +5,7 @@
   - Account & Alerts: CLI profile, region, project name, and the required alert email.
   - Networking: VPC and subnet CIDRs, and the S3 CORS origins.
   - Workload: SQS retention, Bedrock model id, image tag, and log retention.
-  - Access: SSH public key path, instance types, and extra admin principal ARNs for the DynamoDB tables.
+  - Access: NAT instance type, and extra admin principal ARNs for the DynamoDB tables.
 */
 
 variable "profile" {
@@ -99,19 +99,11 @@ variable "allowed_origins" {
   description = "Origins allowed by the S3 bucket CORS rule"
 }
 
-variable "public_key_path" {
-  type        = string
-  default     = ".ssh/agents-key.pem.pub"
-  description = "Path to the public key file"
-}
-
 variable "instance_types" {
   type = object({
-    jump_box     = string
     nat_instance = string
   })
   default = {
-    jump_box     = "t3.micro"
     nat_instance = "t3.micro"
   }
   description = "EC2 instance types for each instance"

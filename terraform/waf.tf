@@ -9,7 +9,7 @@
   - Managed Threat Intelligence:
     * Common Rule Set: Automatically mitigates broad, common web exploits (such as XSS, file inclusion, and SSRF).
     * Known Bad Inputs Set: Intercepts and blocks requests containing explicitly malformed, invalid, or malicious data patterns.
-  - Observability & Telemetry: Enables CloudWatch metrics and request sampling on the main ACL and every individual rule. Connects a dedicated logging configuration to stream WAF events (with 'x-api-key' redacted) to a CloudWatch Log Group.
+  - Observability & Telemetry: Enables CloudWatch metrics and request sampling on the main ACL and every individual rule. Connects a dedicated logging configuration to stream WAF events (with 'x-api-key' redacted) to a CloudWatch Log Group. Data protection also substitutes 'x-api-key' in everything WAF records, including request samples.
 */
 
 resource "aws_wafv2_web_acl" "api_waf" {
@@ -119,6 +119,17 @@ resource "aws_wafv2_web_acl" "api_waf" {
     cloudwatch_metrics_enabled = true
     metric_name                = "GlobalWafMetric"
     sampled_requests_enabled   = true
+  }
+
+  // Logging redaction does not cover request sampling, this masks the key there too
+  data_protection_config {
+    data_protection {
+      action = "SUBSTITUTION"
+      field {
+        field_type = "SINGLE_HEADER"
+        field_keys = ["x-api-key"]
+      }
+    }
   }
 }
 

@@ -9,7 +9,7 @@
   - Lambda Roles (VPC Integrated):
     * Authorizer, Trigger & Consumer Roles: Each has an inline policy and the AWS managed 'AWSLambdaVPCAccessExecutionRole' so the function can create ENIs and run inside private subnets. The functions depend on both.
   - EC2 Compute Profiles:
-    * Jump Box & NAT Instance Roles: EC2 roles wrapped in Instance Profiles to allow writing CloudWatch logs from the virtual machines.
+    * NAT Instance Role: EC2 role wrapped in an Instance Profile to allow writing CloudWatch logs and being managed by Systems Manager (Session Manager and patching).
   - Telemetry Roles:
     * VPC Flow Log Role: Allows the VPC Flow Logs service to publish network traffic logs to CloudWatch.
 */
@@ -107,24 +107,6 @@ resource "aws_iam_role_policy_attachment" "webhook_consumer_vpc_access" {
 
 }
 
-// EC2 Jump Box
-
-resource "aws_iam_role" "jump_box_role" {
-  name               = "${var.project_name}-jump-box-role"
-  assume_role_policy = data.aws_iam_policy_document.ec2_assume_role.json
-}
-
-resource "aws_iam_role_policy" "jump_box_policy" {
-  name   = "${var.project_name}-jump-box-policy"
-  role   = aws_iam_role.jump_box_role.id
-  policy = data.aws_iam_policy_document.instance_iam_policy.json
-}
-
-resource "aws_iam_instance_profile" "jump_box" {
-  name = "${var.project_name}-jump-box-profile"
-  role = aws_iam_role.jump_box_role.id
-}
-
 // EC2 NAT Instance
 
 resource "aws_iam_role" "nat_instance_role" {
@@ -136,6 +118,11 @@ resource "aws_iam_role_policy" "nat_instance_policy" {
   name   = "${var.project_name}-nat-instance-policy"
   role   = aws_iam_role.nat_instance_role.id
   policy = data.aws_iam_policy_document.instance_iam_policy.json
+}
+
+resource "aws_iam_role_policy_attachment" "nat_instance_ssm" {
+  role       = aws_iam_role.nat_instance_role.id
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
 resource "aws_iam_instance_profile" "nat_instance" {

@@ -1,5 +1,4 @@
 import logging
-import re
 import time
 from datetime import datetime, timezone
 
@@ -49,27 +48,20 @@ except Exception:
 
 
 def build_object_key(client_id: str, job_id: str, filename: str) -> str:
-    """Validates the filename and returns the canonical S3 object key"""
-    safe_name = re.sub(r"[^a-zA-Z0-9.\-_]", "_", filename)
-
-    # %r escapes CR/LF in client-supplied names, preventing forged log lines.
-    if not safe_name.lower().endswith(".pdf"):
-        logger.warning("Client %s attempted to upload non-PDF: %r", client_id, filename)
+    """Validates the filename and returns the S3 object key, which never contains it"""
+    if not filename.lower().endswith(".pdf"):
+        logger.warning(
+            "Client %s attempted to upload non-PDF, job %s", client_id, job_id
+        )
         raise UserInputError("Only .pdf files are allowed.")
 
-    stem = safe_name[: -len(".pdf")]
-    if len(stem) < 1:
+    if len(filename) == len(".pdf"):
         logger.warning(
-            "Client %s supplied an invalid filename: %r", client_id, filename
+            "Client %s supplied an invalid filename, job %s", client_id, job_id
         )
         raise UserInputError("Invalid filename.")
 
-    normalized_name = f"{stem}.pdf"
-    key = f"{client_id}/uploads/{job_id}/{normalized_name}"
-
-    if len(key.encode("utf-8")) > 1024:
-        raise UserInputError("Filename too long.")
-    return key
+    return f"{client_id}/uploads/{job_id}/document.pdf"
 
 
 def generate_presigned_upload(client_id: str, job_id: str, object_key: str) -> dict:

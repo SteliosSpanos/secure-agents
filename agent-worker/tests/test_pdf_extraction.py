@@ -1,4 +1,5 @@
 import io
+import logging
 import tempfile
 import time
 from unittest.mock import patch
@@ -8,6 +9,9 @@ from botocore.exceptions import ClientError
 from pypdf import PdfWriter
 
 from app import aws_clients, pdf_extraction
+
+KEY = "c1/uploads/j1/secret-merger.pdf"
+JOB_ID = "j1"
 
 
 def _serve_bytes(data: bytes):
@@ -26,7 +30,7 @@ def _extract(data: bytes) -> str:
         patch.object(aws_clients.s3, "head_object", side_effect=fake_head),
         patch.object(aws_clients.s3, "download_fileobj", side_effect=fake_download),
     ):
-        return pdf_extraction.extract_text_from_s3_pdf("test-bucket", "doc.pdf")
+        return pdf_extraction.extract_text_from_s3_pdf("test-bucket", KEY, JOB_ID)
 
 
 def _blank_pdf_bytes(num_pages: int = 1, password: str | None = None) -> bytes:
@@ -94,7 +98,7 @@ def test_extraction_timeout_interrupts_slow_parsing(monkeypatch):
         patch.object(aws_clients.s3, "download_fileobj", side_effect=fake_download),
         pytest.raises(ValueError, match="time limit"),
     ):
-        pdf_extraction.extract_text_from_s3_pdf("test-bucket", "slow.pdf")
+        pdf_extraction.extract_text_from_s3_pdf("test-bucket", KEY, JOB_ID)
     elapsed = time.time() - start
 
     # The alarm should fire at ~1s, well before the page's 5s sleep completes.
@@ -126,7 +130,7 @@ def _run_with_reader(monkeypatch, reader_cls, data=b"%PDF-1.4 fake"):
         patch.object(aws_clients.s3, "head_object", side_effect=fake_head),
         patch.object(aws_clients.s3, "download_fileobj", side_effect=fake_download),
     ):
-        return pdf_extraction.extract_text_from_s3_pdf("test-bucket", "doc.pdf")
+        return pdf_extraction.extract_text_from_s3_pdf("test-bucket", KEY, JOB_ID)
 
 
 def test_timeout_is_not_swallowed_by_except_exception_in_parser(monkeypatch):
@@ -194,6 +198,48 @@ def test_temp_file_is_removed_when_download_fails(monkeypatch, tmp_path):
         patch.object(aws_clients.s3, "download_fileobj", side_effect=error),
         pytest.raises(ClientError),
     ):
-        pdf_extraction.extract_text_from_s3_pdf("test-bucket", "doc.pdf")
+        pdf_extraction.extract_text_from_s3_pdf("test-bucket", KEY, JOB_ID)
 
     assert list(tmp_path.iterdir()) == []
+
+
+def _assert_logs_job_id_only(caplog, expected):
+    assert expected in caplog.text
+    assert "secret-merger" not in caplog.text
+
+
+def test_download_logs_have_job_id_not_key(caplog):
+    caplog.set_level(logging.INFO)
+    error = ClientError({"Error": {"Code": "500"}}, "GetObject")
+
+    with (
+        patch.object(aws_clients.s3, "head_object", return_value={"ContentLength": 1}),
+        patch.object(aws_clients.s3, "download_fileobj", side_effect=error),
+        pytest.raises(ClientError),
+    ):
+        pdf_extraction.extract_text_from_s3_pdf("test-bucket", KEY, JOB_ID)
+
+    _assert_logs_job_id_only(caplog, "Downloading the document for job j1.")
+    _assert_logs_job_id_only(caplog, "Failed to download or process")
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        (_blank_pdf_bytes(password="secret"), "Document for job j1 is encrypted."),
+        (_blank_pdf_bytes()[:100], "PdfReadError for job j1."),
+    ],
+    ids=["encrypted", "corrupt"],
+)
+def test_rejection_logs_have_job_id_not_key(caplog, data, expected):
+    with pytest.raises(ValueError):
+        _extract(data)
+
+    _assert_logs_job_id_only(caplog, expected)
+
+
+def test_timeout_log_has_job_id_not_key(monkeypatch, caplog):
+    with pytest.raises(ValueError, match="time limit"):
+        _run_with_reader(monkeypatch, _SlowPdfReader)
+
+    _assert_logs_job_id_only(caplog, "PDF parsing timed out for job j1.")

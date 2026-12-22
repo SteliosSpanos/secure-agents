@@ -13,14 +13,13 @@
 
 **Step 2: Deploy the application**
 
-1. In `terraform/`, create an SSH key: `mkdir -p .ssh && ssh-keygen -t ed25519 -f .ssh/agents-key.pem`.
-2. In `terraform.tfvars`, set `profile`, `email` (for alerts) and `admin_principal_arns` (the IAM ARN you deploy with, or you lock yourself out of the tables).
-3. Run `terraform init` and `terraform apply`.
-4. In GitHub, set the `AWS_ROLE_ARN` secret to the ARN of `GithubActionsRole`, then run the two deploy workflows to replace the placeholder images. In a fork, first change the repository name in `terraform/iam_github.tf`.
+1. In `terraform/terraform.tfvars`, set `profile`, `email` (for alerts) and `admin_principal_arns` (the IAM ARN you deploy with, or you lock yourself out of the tables).
+2. In `terraform/`, run `terraform init` and `terraform apply`.
+3. In GitHub, set the `AWS_ROLE_ARN` secret to the ARN of `GithubActionsRole`, then run the two deploy workflows to replace the placeholder images. In a fork, first change the repository name in `terraform/iam_github.tf`.
 
 **Good to know**
 
-- The first API deployment is marked `FAILED` until step 4, because the placeholder image exits at once. This is expected.
+- The first API deployment is marked `FAILED` until step 3, because the placeholder image exits at once. This is expected.
 - After that, CI owns the ECS task definitions. A later `apply` does not change the running image.
 - For SSO users, see [how to find the right ARN](runbooks.md#1-managing-client-api-keys--webhooks).
 - Deletion protection is off. Before storing real data, uncomment the `prevent_destroy` blocks in `terraform/s3.tf` and `bootstrap/main.tf`, and see [Destroying](../bootstrap/README.md#destroying).

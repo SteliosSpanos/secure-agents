@@ -5,9 +5,7 @@
 *.tfstate.*
 terraform.tfvars
 
-.ssh/
 *.pem
-*.pub
 
 *.zip
 
