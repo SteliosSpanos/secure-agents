@@ -119,12 +119,6 @@
                     ]
                 },
                 {
-                    "resource": "aws_cloudwatch_log_group.jump_box_logs",
-                    "check_ids": [
-                        "CKV_AWS_338"
-                    ]
-                },
-                {
                     "resource": "aws_cloudwatch_log_group.nat_instance_logs",
                     "check_ids": [
                         "CKV_AWS_338"
@@ -165,34 +159,6 @@
         {
             "file": "/compute.tf",
             "findings": [
-                {
-                    "resource": "aws_ecs_task_definition.api_task",
-                    "check_ids": [
-                        "CKV_AWS_336"
-                    ]
-                },
-                {
-                    "resource": "aws_ecs_task_definition.worker_task",
-                    "check_ids": [
-                        "CKV_AWS_336"
-                    ]
-                },
-                {
-                    "resource": "aws_instance.jump_box[\"az1\"]",
-                    "check_ids": [
-                        "CKV_AWS_126",
-                        "CKV_AWS_135",
-                        "CKV_AWS_88"
-                    ]
-                },
-                {
-                    "resource": "aws_instance.jump_box[\"az2\"]",
-                    "check_ids": [
-                        "CKV_AWS_126",
-                        "CKV_AWS_135",
-                        "CKV_AWS_88"
-                    ]
-                },
                 {
                     "resource": "aws_instance.nat_instance[\"az1\"]",
                     "check_ids": [
@@ -329,12 +295,6 @@
         {
             "file": "/security.tf",
             "findings": [
-                {
-                    "resource": "aws_security_group.jump_box",
-                    "check_ids": [
-                        "CKV_AWS_382"
-                    ]
-                },
                 {
                     "resource": "aws_security_group.vpc_link_sg",
                     "check_ids": [

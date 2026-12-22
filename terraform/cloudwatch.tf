@@ -2,7 +2,7 @@
   Operational Monitoring, Logging & Alarms Dashboard
   
   Contents:
-  - Centralized Logging: Provisions distinct, KMS-encrypted CloudWatch log groups for VPC Flow Logs, ECS Tasks (API & Worker), Lambdas (Authorizer, Trigger, Consumer), WAF, API Gateway, and EC2 Instances (Jump Box & NAT), plus the VPC flow log itself (REJECT traffic only).
+  - Centralized Logging: Provisions distinct, KMS-encrypted CloudWatch log groups for VPC Flow Logs, ECS Tasks (API & Worker), Lambdas (Authorizer, Trigger, Consumer), WAF, API Gateway, and the NAT Instances, plus the VPC flow log itself (REJECT traffic only).
   - Alerting System: Deploys an SNS topic (with email subscription) for security and operational alerts, encrypted with the shared KMS key.
   - Scaling Alarms: 60-second SQS alarms drive worker scale-up (visible messages) and scale-down (visible + in-flight messages).
   - Queue Alarms: Agent, webhook and jobs-stream DLQs, and the age of the oldest work-queue message (> 20 mins).
@@ -178,18 +178,6 @@ resource "aws_cloudwatch_log_group" "api_gateway_logs" {
 
   tags = {
     Name = "${var.project_name}-apigw-logs"
-  }
-}
-
-// Jump Box Logs
-
-resource "aws_cloudwatch_log_group" "jump_box_logs" {
-  name              = "/aws/ec2/${var.project_name}-jump-box"
-  retention_in_days = var.log_retention_days
-  kms_key_id        = aws_kms_key.shared.arn
-
-  tags = {
-    Name = "${var.project_name}-jump-box-logs"
   }
 }
 

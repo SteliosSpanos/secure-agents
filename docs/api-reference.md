@@ -10,7 +10,7 @@ Send your key as `x-api-key` with every API request.
 { "filename": "document.pdf" }
 ```
 
-The name must end in `.pdf` and have at most 255 characters. The `202` response contains `job_id`, `upload_url` and `required_fields`.
+The name must end in `.pdf` and have at most 255 characters. It is only checked: the file is always stored as `document.pdf`. The `202` response contains `job_id`, `upload_url` and `required_fields`.
 
 **Check a job:** `GET /api/v1/jobs/{job_id}` returns a `status` of `PENDING_UPLOAD`, `PROCESSING`, `COMPLETED` or `FAILED`. When the job is completed, `result` holds the summary.
 
@@ -48,10 +48,9 @@ You receive a `POST` when a job completes. Failed jobs send nothing, so poll the
 
 | Header | Value |
 | ------ | ----- |
-| `X-SecureAgents-Signature-V2` | HMAC-SHA256 of `"<timestamp>." + raw_body`, in hex. Use this one |
+| `X-SecureAgents-Signature-V2` | HMAC-SHA256 of `"<timestamp>." + raw_body`, in hex |
 | `X-SecureAgents-Timestamp` | Unix time in seconds, new for each attempt |
 | `X-Webhook-Delivery-ID` | `evt_<job_id>`, the same for every retry |
-| `X-SecureAgents-Signature` | Old signature of the body only. It can be replayed, so do not use it |
 
 **Verify each delivery** against the raw bytes you received, not re-serialized JSON:
 

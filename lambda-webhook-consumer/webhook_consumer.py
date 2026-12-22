@@ -404,19 +404,16 @@ def send_webhook_notification(url, secret_key, client_id, job_id, summary):
     data = json.dumps(payload).encode("utf-8")
 
     key = secret_key.encode("utf-8")
-    signature = hmac.new(key, data, hashlib.sha256).hexdigest()
-    # Timestamp is per attempt so the receiver can reject stale replays.
-    # V1 (body-only) stays for existing receivers, V2 binds the timestamp into the MAC.
+    # Timestamp is per attempt and inside the MAC, so receivers can reject stale replays.
     timestamp = str(int(time.time()))
-    signature_v2 = hmac.new(
+    signature = hmac.new(
         key, f"{timestamp}.".encode() + data, hashlib.sha256
     ).hexdigest()
 
     headers = {
         "Content-Type": "application/json",
-        "X-SecureAgents-Signature": signature,
         "X-SecureAgents-Timestamp": timestamp,
-        "X-SecureAgents-Signature-V2": signature_v2,
+        "X-SecureAgents-Signature-V2": signature,
         "X-Webhook-Delivery-ID": f"evt_{job_id}",
     }
 

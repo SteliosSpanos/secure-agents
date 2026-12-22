@@ -12,20 +12,11 @@ CLIENT_ID = "client-1"
 JOB_ID = "job-1"
 
 
-@pytest.mark.parametrize(
-    "filename,expected_suffix",
-    [
-        ("report.pdf", "report.pdf"),
-        ("Report.PDF", "Report.pdf"),
-        ("my report (1).PDF", "my_report__1_.pdf"),
-    ],
-)
-def test_build_object_key_accepts_and_normalizes(filename, expected_suffix):
+@pytest.mark.parametrize("filename", ["report.pdf", "Report.PDF", "my report (1).PDF"])
+def test_build_object_key_is_fixed_for_any_valid_filename(filename):
     key = aws_client.build_object_key(CLIENT_ID, JOB_ID, filename)
 
-    assert key == f"{CLIENT_ID}/uploads/{JOB_ID}/{expected_suffix}"
-    assert key.endswith(".pdf")
-    assert not key.endswith(".PDF")
+    assert key == f"{CLIENT_ID}/uploads/{JOB_ID}/document.pdf"
 
 
 @pytest.mark.parametrize(
@@ -89,7 +80,7 @@ def test_generate_presigned_upload_policy_conditions():
     """This is a pure local SigV4 signing operation - no network call - so we
     exercise the real function and inspect the base64-encoded policy it
     produces."""
-    object_key = f"{CLIENT_ID}/uploads/{JOB_ID}/report.pdf"
+    object_key = f"{CLIENT_ID}/uploads/{JOB_ID}/document.pdf"
 
     result = aws_client.generate_presigned_upload(CLIENT_ID, JOB_ID, object_key)
 
@@ -119,21 +110,18 @@ def test_generate_presigned_upload_raises_aws_storage_error_on_client_error():
 
         with pytest.raises(aws_client.AWSStorageError):
             aws_client.generate_presigned_upload(
-                CLIENT_ID, JOB_ID, f"{CLIENT_ID}/uploads/{JOB_ID}/report.pdf"
+                CLIENT_ID, JOB_ID, f"{CLIENT_ID}/uploads/{JOB_ID}/document.pdf"
             )
 
 
-def test_build_object_key_overlong_key_raises_user_input_error():
-    with pytest.raises(aws_client.UserInputError, match="too long"):
-        aws_client.build_object_key(CLIENT_ID, JOB_ID, "a" * 1100 + ".pdf")
-
-
-def test_build_object_key_filename_log_is_escaped(caplog):
+@pytest.mark.parametrize("filename", ["secret-merger.txt", ".pdf"])
+def test_build_object_key_rejection_log_has_ids_not_filename(caplog, filename):
     with pytest.raises(aws_client.UserInputError):
-        aws_client.build_object_key(CLIENT_ID, JOB_ID, "evil\nINJECTED.txt")
+        aws_client.build_object_key(CLIENT_ID, JOB_ID, filename)
 
-    assert "evil\nINJECTED" not in caplog.text
-    assert "evil\\nINJECTED" in caplog.text
+    assert filename not in caplog.text
+    assert CLIENT_ID in caplog.text
+    assert JOB_ID in caplog.text
 
 
 def _client_error(code):

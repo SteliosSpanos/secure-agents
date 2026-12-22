@@ -13,7 +13,7 @@ How the system compares with three OWASP lists. **Covered** means the main risk 
 | 5 Broken Function Level Authorization | Covered | No admin functions in the API |
 | 6 Unrestricted Access to Sensitive Business Flows | Partial | Stricter limit on upload requests (R-04, R-21) |
 | 7 Server Side Request Forgery | Covered | Webhook addresses are checked and pinned |
-| 8 Security Misconfiguration | Partial | Terraform is scanned in CI (R-06, R-08, R-18) |
+| 8 Security Misconfiguration | Partial | Terraform is scanned in CI (R-06, R-18) |
 | 9 Improper Inventory Management | Covered | One versioned, documented API |
 | 10 Unsafe Consumption of APIs | Covered | Bedrock and webhook responses are treated as untrusted |
 
@@ -62,7 +62,7 @@ Only the [entries](https://owasp.org/www-project-top-10-ci-cd-security-risks/) m
 | Documents | 30 days, then about 30 more as a recoverable old version |
 | Job records and summaries | 7 days, extended to 30 when processing starts. Backups can restore expired records |
 | Client records | 90 days after deactivation |
-| Queue messages (IDs and filenames, no content) | 4 days, or 14 in a dead-letter queue |
+| Queue messages (IDs only, no content) | 4 days, or 14 in a dead-letter queue |
 | Logs | 30 days in CloudWatch, 90 days for access logs |
 
 - **At rest:** encrypted with customer-managed KMS keys, except access logs, which use S3-managed keys.

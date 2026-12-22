@@ -60,7 +60,7 @@ Expect `403` errors for 1 to 3 minutes while CloudFront updates. You are done wh
 aws logs tail /aws/lambda/agents-authorizer --follow
 ```
 
-## 4. Replacing NAT / jump-box instances
+## 4. Replacing and accessing NAT instances
 
 Terraform never replaces these on its own, because replacing a NAT instance cuts webhook delivery in its zone for a few minutes. Do one zone at a time, from `terraform/`:
 
@@ -72,16 +72,37 @@ terraform apply -replace='aws_instance.nat_instance["az1"]'
 2. Check in the `/aws/ec2/agents-nat-instance` log group that `nat-setup` completed.
 3. Confirm that outbound traffic works, then repeat with `az2`.
 
-For jump boxes, use `aws_instance.jump_box["az1"]` and `["az2"]`. To log in, run `ssh -F .ssh/config jump-box-az1` (or `nat-instance-az1`, which connects through the jump box).
+There is no SSH. To open a shell, install the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) and run:
+
+```bash
+aws ssm start-session --target <instance-id>
+```
+
+Patches are installed every Sunday at 03:00 UTC, one instance at a time. A reboot interrupts that zone's webhook delivery briefly.
 
 ## 5. Known gap: jobs stuck in `PROCESSING`
 
-If a worker crashes on its last attempt, the job stays `PROCESSING` and the client never sees a result.
+If a worker crashes on its last attempt, the job stays `PROCESSING` (or `PENDING_UPLOAD`) and the client never sees a result.
 
 - **Detect:** `dlq-alarm` fires, and the job's `lock_expires_at` is in the past.
-- **Fix:** send the message back with `aws sqs start-message-move-task --source-arn <agent-dlq-arn>`. A worker then finishes or fails the job.
+- **Fix:** send the messages back with `aws sqs start-message-move-task --source-arn <agent-dlq-arn>`. A worker then finishes or fails each job.
 
-Otherwise the record expires after 30 days.
+The redrive moves every message in the queue, and jobs that already failed are skipped. Empty the queue every time: the alarm only emails when its state changes, and messages expire after 14 days. You need `kms:Decrypt` and `kms:GenerateDataKey` on the shared key.
+
+**A PDF that always kills the worker** will only return to the queue again. Mark its job `FAILED` first, then redrive. The command changes nothing unless the job is `PROCESSING` with an expired lock:
+
+```bash
+aws dynamodb update-item --table-name agents_Jobs \
+  --key '{"client_id": {"S": "<client-id>"}, "job_id": {"S": "<job-id>"}}' \
+  --update-expression "SET #s = :failed" \
+  --condition-expression "#s = :processing AND lock_expires_at < :now" \
+  --expression-attribute-names '{"#s": "status"}' \
+  --expression-attribute-values '{":failed": {"S": "FAILED"}, ":processing": {"S": "PROCESSING"}, ":now": {"N": "'"$(date +%s)"'"}}'
+```
+
+The jobs table only accepts the account root and `admin_principal_arns` from outside the VPC ([see runbook 1](#1-managing-client-api-keys--webhooks)).
+
+A job left in `PROCESSING` expires after 30 days.
 
 ## 6. Responding to a security incident
 

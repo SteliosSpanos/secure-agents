@@ -8,14 +8,13 @@
     * Fargate API SG: Accepts traffic only from the ALB and restricts egress strictly to VPC endpoints via HTTPS.
   - Internal Compute & Endpoints:
     * Fargate Worker SG: Highly isolated; no inbound rules, egress strictly to VPC Endpoints.
-    * VPC Endpoints SG: Uses a cycle-free standalone ingress mapping (aws_vpc_security_group_ingress_rule) to allow HTTPS traffic from all internal compute resources (Fargate, Lambdas, Jump Boxes, NAT Instances).
+    * VPC Endpoints SG: Uses a cycle-free standalone ingress mapping (aws_vpc_security_group_ingress_rule) to allow HTTPS traffic from all internal compute resources (Fargate, Lambdas, NAT Instances).
   - Lambda Security:
     * Authorizer SG: Egress strictly to the DynamoDB Gateway and Interface Endpoints.
     * Webhook Trigger SG: Egress strictly to Interface Endpoints.
     * Webhook Consumer SG: Egress to VPC endpoints, plus 0.0.0.0/0 to allow delivering results to external client webhooks.
   - EC2 Infrastructure:
-    * Jump Box SG: Restricts SSH (22) and ICMP (ping) strictly to your dynamic local IP address.
-    * NAT Instance SG: Accepts HTTPS strictly from the Webhook Consumer (to forward webhooks), accepts SSH/ICMP only from the Jump Box SG, and allows standard outbound web traffic (HTTP/HTTPS/DNS) for updates and proxying.
+    * NAT Instance SG: Accepts HTTPS strictly from the Webhook Consumer (to forward webhooks), has no SSH or ICMP ingress (shell access is through Session Manager), and allows standard outbound web traffic (HTTP/HTTPS/DNS) for updates and proxying.
 */
 
 // VPC Link
@@ -134,7 +133,6 @@ locals {
     "webhook-trigger"  = aws_security_group.webhook_trigger_sg.id
     "webhook-consumer" = aws_security_group.webhook_consumer_sg.id
     "nat-instance"     = aws_security_group.nat_instance.id
-    "jump-box"         = aws_security_group.jump_box.id
   }
 }
 
@@ -235,42 +233,6 @@ resource "aws_security_group" "webhook_consumer_sg" {
   }
 }
 
-// EC2 Jump Box
-
-resource "aws_security_group" "jump_box" {
-  name        = "${var.project_name}-jump-box-sg"
-  description = "Security group for jump box instance"
-  vpc_id      = aws_vpc.agents_vpc.id
-
-  ingress {
-    description = "SSH from my IP"
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = ["${data.external.my_ip.result.ip}/32"]
-  }
-
-  ingress {
-    description = "ICMP (ping) from my IP"
-    from_port   = -1
-    to_port     = -1
-    protocol    = "icmp"
-    cidr_blocks = ["${data.external.my_ip.result.ip}/32"]
-  }
-
-  egress {
-    description = "All outbound traffic"
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  tags = {
-    Name = "${var.project_name}-jump-box-sg"
-  }
-}
-
 // EC2 NAT Instance
 
 resource "aws_security_group" "nat_instance" {
@@ -284,22 +246,6 @@ resource "aws_security_group" "nat_instance" {
     to_port         = 443
     protocol        = "tcp"
     security_groups = [aws_security_group.webhook_consumer_sg.id]
-  }
-
-  ingress {
-    description     = "SSH from jump box"
-    from_port       = 22
-    to_port         = 22
-    protocol        = "tcp"
-    security_groups = [aws_security_group.jump_box.id]
-  }
-
-  ingress {
-    description     = "ICMP (ping) from jump box"
-    from_port       = -1
-    to_port         = -1
-    protocol        = "icmp"
-    security_groups = [aws_security_group.jump_box.id]
   }
 
   egress {

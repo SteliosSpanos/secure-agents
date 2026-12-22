@@ -500,13 +500,12 @@ def test_send_webhook_notification_success_sends_correct_signature():
 
     assert result is True
     sent_req = fake_opener.last_request
-    expected_v1 = hmac.new(b"secret123", sent_req.data, hashlib.sha256).hexdigest()
-    expected_v2 = hmac.new(
+    expected = hmac.new(
         b"secret123", b"1700000000." + sent_req.data, hashlib.sha256
     ).hexdigest()
-    assert sent_req.get_header("X-secureagents-signature") == expected_v1
+    assert sent_req.get_header("X-secureagents-signature") is None
     assert sent_req.get_header("X-secureagents-timestamp") == "1700000000"
-    assert sent_req.get_header("X-secureagents-signature-v2") == expected_v2
+    assert sent_req.get_header("X-secureagents-signature-v2") == expected
     assert sent_req.get_header("X-webhook-delivery-id") == "evt_j1"
     assert json.loads(sent_req.data) == {
         "event": "JOB_COMPLETED",

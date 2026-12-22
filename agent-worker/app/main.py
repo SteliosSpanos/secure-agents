@@ -112,7 +112,7 @@ def process_document(
     locking.extend_job_lock(client_id, job_id, owner)
     extend_sqs_visibility(receipt_handle)
 
-    document_text = pdf_extraction.extract_text_from_s3_pdf(bucket, key)
+    document_text = pdf_extraction.extract_text_from_s3_pdf(bucket, key, job_id)
     write_heartbeat()
 
     if not document_text:
@@ -122,7 +122,7 @@ def process_document(
     is_truncated = len(document_text) > char_limit
     if is_truncated:
         logger.warning(
-            f"Document {key} exceeds limit. Truncating to {char_limit} chars."
+            f"Document for job {job_id} exceeds limit. Truncating to {char_limit} chars."
         )
         document_text = document_text[:char_limit]
 
@@ -147,7 +147,7 @@ def handle_record(record: dict, receipt_handle: str, final_attempt: bool) -> boo
 
     parts = unquote_plus(key).split("/")
     if len(parts) < 3:
-        logger.warning(f"Malformed S3 key: {key}")
+        logger.warning(f"Malformed S3 key with {len(parts)} part(s); skipping.")
         return True
     client_id = parts[0]
     job_id = parts[2]

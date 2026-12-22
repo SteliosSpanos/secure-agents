@@ -24,7 +24,7 @@ def _raise_extraction_timeout(signum, frame):
     raise PDFExtractionTimeoutError("PDF parsing exceeded the time limit")
 
 
-def extract_text_from_s3_pdf(bucket: str, key: str) -> str:
+def extract_text_from_s3_pdf(bucket: str, key: str, job_id: str) -> str:
     """Downloads PDF from S3 into a temporary file and extracts text to prevent OOM errors"""
     decoded_key = unquote_plus(key)
 
@@ -36,10 +36,10 @@ def extract_text_from_s3_pdf(bucket: str, key: str) -> str:
         if content_length > max_bytes:
             raise ValueError("PDF exceeds maximum allowed size")
     except (ClientError, BotoCoreError):
-        logger.exception(f"Couldn't HEAD object s3://{bucket}/{decoded_key}.")
+        logger.exception(f"Couldn't HEAD the document for job {job_id}.")
         raise
 
-    logger.info(f"Downloading s3://{bucket}/{decoded_key}")
+    logger.info(f"Downloading the document for job {job_id}.")
 
     tmp_file_path = None
     previous_alarm_handler = None
@@ -58,7 +58,7 @@ def extract_text_from_s3_pdf(bucket: str, key: str) -> str:
             reader = PdfReader(tmp_file_path)
 
             if reader.is_encrypted:
-                logger.warning(f"File {decoded_key} is encrypted.")
+                logger.warning(f"Document for job {job_id} is encrypted.")
                 raise ValueError("PDF is password protected or encrypted.")
 
             num_pages = len(reader.pages)
@@ -73,7 +73,7 @@ def extract_text_from_s3_pdf(bucket: str, key: str) -> str:
 
                 if len(text) > (settings.CHAR_LIMIT * 1.2):
                     logger.warning(
-                        f"Extracted text limit reached for {decoded_key}. Truncating."
+                        f"Extracted text limit reached for job {job_id}. Truncating."
                     )
                     break
 
@@ -83,16 +83,18 @@ def extract_text_from_s3_pdf(bucket: str, key: str) -> str:
     except ValueError:
         raise
     except PdfReadError:
-        logger.exception(f"PdfReadError for {decoded_key}.")
+        logger.exception(f"PdfReadError for job {job_id}.")
         raise ValueError("PDF structure is corrupted")
     except PDFExtractionTimeoutError:
-        logger.exception(f"PDF parsing timed out for {decoded_key}.")
+        logger.exception(f"PDF parsing timed out for job {job_id}.")
         raise ValueError("PDF parsing exceeded the time limit")
     except (ClientError, BotoCoreError):
-        logger.exception(f"Failed to download or process s3://{bucket}/{decoded_key}")
+        logger.exception(
+            f"Failed to download or process the document for job {job_id}."
+        )
         raise
     except Exception:
-        logger.exception(f"Unexpected parsing error for {decoded_key}.")
+        logger.exception(f"Unexpected parsing error for job {job_id}.")
         raise ValueError("Could not parse PDF")
     finally:
         if previous_alarm_handler is not None:

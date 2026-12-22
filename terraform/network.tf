@@ -3,7 +3,7 @@
   
   Contents:
   - Core VPC: 1 VPC configured with DNS hostnames and support enabled.
-  - Subnet Architecture (Multi-AZ): 2 Public Subnets (Jump Boxes, NAT Instances) and 2 Private Subnets (Fargate, Lambdas, internal ALB, interface endpoints).
+  - Subnet Architecture (Multi-AZ): 2 Public Subnets (NAT Instances) and 2 Private Subnets (Fargate, Lambdas, internal ALB, interface endpoints).
   - Route Tables: A shared public route table (to the IGW) and one private route table per AZ, pointing internet-bound traffic to that AZ's NAT Instance network interface.
   - Interface VPC Endpoints: Deploys private AWS service endpoints (ECR, Logs, SQS, KMS, STS, Bedrock Runtime) into the private subnets.
 */

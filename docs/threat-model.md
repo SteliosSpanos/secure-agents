@@ -107,17 +107,16 @@ No risk is currently rated High.
 ### Low
 
 <details>
-<summary>Show 7 low risks</summary>
+<summary>Show 4 low risks</summary>
 
 | ID | Risk | Planned fix |
 | -- | ---- | ----------- |
-| R-08 | Container filesystems are writable | Read-only root |
-| R-11 | Webhook secrets are encrypted but readable by the service, and the old signature can be replayed | Remove the old signature |
-| R-13 | Jump boxes accept SSH from the operator's IP address, and EC2 instances are not patched automatically | Session Manager |
-| R-14 | A crashed worker can leave a job in `PROCESSING` | Cleanup task, see [runbook 5](runbooks.md#5-known-gap-jobs-stuck-in-processing) |
+| R-11 | The webhook delivery Lambda must read each secret to sign with it, and a captured delivery can be replayed for 300 seconds. Receivers should ignore repeated `X-Webhook-Delivery-ID` values. *Accepted* | |
+| R-14 | A crashed worker can leave a job in `PROCESSING`. A person follows [runbook 5](runbooks.md#5-known-gap-jobs-stuck-in-processing) when `dlq-alarm` fires. *Accepted* | |
 | R-15 | The origin secret is visible in Lambda settings and Terraform state. *Accepted* | |
-| R-17 | Filenames can appear in logs, and API keys in WAF request samples | Log job IDs only, WAF data protection |
 | R-19 | Uploads are not scanned for malware. They are never served to anyone. *Accepted* | |
+
+Closed: R-08, R-13, R-17.
 
 </details>
 

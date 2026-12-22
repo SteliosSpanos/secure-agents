@@ -24,6 +24,9 @@ sysctl -p /etc/sysctl.d/99-nat.conf
 PRIMARY_IF=$(ip route show default | awk 'NR==1{print $5}')
 echo "Primary interface: $PRIMARY_IF"
 
+# AL2023 pins dnf to the AMI's release, which would leave weekly patching with nothing to install
+echo latest > /etc/dnf/vars/releasever
+
 # Install iptables (iptables-services also provides the iptables.service that restores rules on boot)
 dnf install -y iptables-services
 

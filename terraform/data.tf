@@ -2,7 +2,7 @@
   Data Sources & IAM / Resource Policy Documents
   
   Contents:
-  - Lookups: Caller identity, availability zones, the operator's public IP, gateway endpoint prefix lists, the ELB service account, the CloudFront CachingDisabled policy, and the latest Amazon Linux 2023 AMI.
+  - Lookups: Caller identity, availability zones, gateway endpoint prefix lists, the ELB service account, the CloudFront CachingDisabled policy, and the latest Amazon Linux 2023 AMI.
   - Resource Policies: S3 buckets, SQS queues, DynamoDB tables, and the S3 and DynamoDB gateway endpoints.
   - KMS Key Policies: Every key keeps account root administration; key usage grants are listed per key. The EBS key relies on root delegation to the launching principal's IAM permissions.
   - IAM Policies: Assume-role and permission documents for the VPC flow log, ECS tasks, Lambdas, and EC2 instances.
@@ -13,10 +13,6 @@ data "aws_caller_identity" "current" {}
 
 data "aws_availability_zones" "available" {
   state = "available"
-}
-
-data "external" "my_ip" {
-  program = ["bash", "${path.module}/scripts/my_ip_json.sh"]
 }
 
 data "aws_prefix_list" "s3" {
@@ -701,7 +697,7 @@ data "aws_iam_policy_document" "api_iam_policy" {
     sid     = "S3PresignedPost"
     effect  = "Allow"
     actions = ["s3:PutObject"]
-    // Key shape must match build_object_key() in agent-api/app/aws_client.py: {client_id}/uploads/{job_id}/{filename}
+    // Key shape must match build_object_key() in agent-api/app/aws_client.py: {client_id}/uploads/{job_id}/document.pdf
     resources = ["${aws_s3_bucket.agents.arn}/*/uploads/*"]
   }
 }
@@ -855,15 +851,9 @@ data "aws_iam_policy_document" "lambda_assume_role" {
 
 data "aws_iam_policy_document" "authorizer_lambda_iam_policy" {
   statement {
-    effect = "Allow"
-    actions = [
-      "dynamodb:GetItem",
-      "dynamodb:Query"
-    ]
-    resources = [
-      aws_dynamodb_table.api_keys.arn,
-      "${aws_dynamodb_table.api_keys.arn}/index/*"
-    ]
+    effect    = "Allow"
+    actions   = ["dynamodb:Query"]
+    resources = ["${aws_dynamodb_table.api_keys.arn}/index/ApiKeyIndex"]
   }
 
   statement {
@@ -1015,8 +1005,7 @@ data "aws_iam_policy_document" "instance_iam_policy" {
       "logs:DescribeLogStreams"
     ]
     resources = [
-      "${aws_cloudwatch_log_group.nat_instance_logs.arn}:*",
-      "${aws_cloudwatch_log_group.jump_box_logs.arn}:*"
+      "${aws_cloudwatch_log_group.nat_instance_logs.arn}:*"
     ]
   }
 }

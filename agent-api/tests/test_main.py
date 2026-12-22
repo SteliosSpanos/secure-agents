@@ -82,15 +82,15 @@ def test_request_upload_202_happy_path():
     with (
         patch(
             "app.main.aws_client.build_object_key",
-            return_value="test-client/uploads/job-1/report.pdf",
+            return_value="test-client/uploads/job-1/document.pdf",
         ),
         patch("app.main.aws_client.init_job_record"),
         patch(
             "app.main.aws_client.generate_presigned_upload",
             return_value={
                 "url": "https://bucket.s3.amazonaws.com/",
-                "fields": {"key": "test-client/uploads/job-1/report.pdf"},
-                "object_key": "test-client/uploads/job-1/report.pdf",
+                "fields": {"key": "test-client/uploads/job-1/document.pdf"},
+                "object_key": "test-client/uploads/job-1/document.pdf",
             },
         ),
     ):
@@ -103,7 +103,7 @@ def test_request_upload_202_happy_path():
     assert response.status_code == 202
     body = response.json()
     assert body["upload_url"] == "https://bucket.s3.amazonaws.com/"
-    assert body["required_fields"] == {"key": "test-client/uploads/job-1/report.pdf"}
+    assert body["required_fields"] == {"key": "test-client/uploads/job-1/document.pdf"}
     assert "job_id" in body
 
 
@@ -125,7 +125,7 @@ def test_request_upload_500_on_init_job_record_database_error():
     with (
         patch(
             "app.main.aws_client.build_object_key",
-            return_value="test-client/uploads/job-1/report.pdf",
+            return_value="test-client/uploads/job-1/document.pdf",
         ),
         patch(
             "app.main.aws_client.init_job_record",
@@ -145,7 +145,7 @@ def test_request_upload_500_on_generate_presigned_upload_storage_error():
     with (
         patch(
             "app.main.aws_client.build_object_key",
-            return_value="test-client/uploads/job-1/report.pdf",
+            return_value="test-client/uploads/job-1/document.pdf",
         ),
         patch("app.main.aws_client.init_job_record"),
         patch(
