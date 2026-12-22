@@ -3,7 +3,7 @@ name = "agent-worker"
 version = "0.0.0"
 requires-python = "==3.11.*"
 dependencies = [
-    "boto3==1.34.120",
+    "boto3==1.45.1",
     "pydantic==2.12.0",
     "pydantic-settings==2.11.0",
     "pypdf==7.4.2",
