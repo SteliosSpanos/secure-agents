@@ -80,9 +80,9 @@ aws ssm start-session --target <instance-id>
 
 Patches are installed every Sunday at 03:00 UTC, one instance at a time. A reboot interrupts that zone's webhook delivery briefly.
 
-## 5. Known gap: jobs stuck in `PROCESSING`
+## 5. Recovering jobs stuck in `PROCESSING`
 
-If a worker crashes on its last attempt, the job stays `PROCESSING` (or `PENDING_UPLOAD`) and the client never sees a result.
+If a worker crashes on its last attempt, the job stays `PROCESSING` (or `PENDING_UPLOAD`) and the client never sees a result. This is rare, so a person handles it instead of an automatic cleanup ([R-14, accepted](threat-model.md#risk-register)).
 
 - **Detect:** `dlq-alarm` fires, and the job's `lock_expires_at` is in the past.
 - **Fix:** send the messages back with `aws sqs start-message-move-task --source-arn <agent-dlq-arn>`. A worker then finishes or fails each job.
