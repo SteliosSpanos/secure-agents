@@ -55,7 +55,14 @@ echo ""
 echo "FORWARD rules:"
 iptables -L FORWARD -n -v
 
-# Logging setup runs after NAT so a failure here can't abort NAT setup
+# Everything below runs after NAT so a failure here can't abort NAT setup
+
+# Weekly patching needs more than the 1 GB of a t3.micro; without swap it hangs the instance
+dd if=/dev/zero of=/swapfile bs=1M count=2048
+chmod 600 /swapfile
+mkswap /swapfile
+swapon /swapfile
+echo "/swapfile none swap defaults 0 0" >> /etc/fstab
 
 # AL2023 ships without rsyslog, which writes /var/log/messages
 dnf install -y rsyslog
