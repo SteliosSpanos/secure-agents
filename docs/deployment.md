@@ -2,7 +2,7 @@
 
 ## Deployment
 
-**You need:** Terraform 1.11+, AWS CLI v2, Docker, and Python 3.11 (services) or 3.13 (Lambdas). Anthropic models on Bedrock also need a one-time form per AWS account, submitted from the Bedrock model catalog. Until then, jobs end up `FAILED`.
+**You need:** Terraform 1.11+, AWS CLI v2, Docker, [uv](https://docs.astral.sh/uv/), and Python 3.11 (services) or 3.13 (Lambdas), which uv can install. Anthropic models on Bedrock also need a one-time form per AWS account, submitted from the Bedrock model catalog. Until then, jobs end up `FAILED`.
 
 **Step 1: Create the state backend**
 
@@ -79,12 +79,16 @@ The rollback restores the matching task definition, including its settings. If t
 
 | Tool | Checks | Fails on |
 | ---- | ------ | -------- |
-| [pip-audit](https://github.com/pypa/pip-audit) | Python dependencies | Known vulnerabilities |
+| [pip-audit](https://github.com/pypa/pip-audit) | Locked runtime dependencies of both services | Known vulnerabilities |
 | [Checkov](https://www.checkov.io/) | Terraform | Findings that are not in `.checkov.baseline` |
 | [zizmor](https://docs.zizmor.sh/) | Workflows | Medium severity or higher |
 | [CodeQL](https://codeql.github.com/) | Python and workflows | Analysis errors; findings appear in the Security tab |
 
 Scans do not block a deploy ([R-03](threat-model.md#risk-register)). The Checkov baseline lists findings from when the scan was added; it does not mean they are all acceptable. After fixing some, refresh it with `checkov -d terraform --framework terraform --create-baseline`.
+
+### Python dependencies
+
+Each service, and the repository root (scripts and Lambda tests), has its own `pyproject.toml` and `uv.lock`. Direct dependencies are pinned with `==`. In the matching directory, add or update one with `uv add <name>==<version>` (add `--dev` for test tools, so they stay out of the images). Update an indirect dependency with `uv lock --upgrade-package <name>`. Then commit `pyproject.toml` and `uv.lock` together. CI and the image builds fail if the lock is out of date.
 
 ## Estimated Monthly Costs
 

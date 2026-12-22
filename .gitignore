@@ -11,7 +11,8 @@ terraform.tfvars
 
 __pycache__
 
-venv/
+.venv/
+.ruff_cache/
 
 .coverage
 .pytest_cache/

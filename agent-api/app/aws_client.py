@@ -1,6 +1,6 @@
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import boto3
 from botocore.config import Config
@@ -139,7 +139,7 @@ def init_job_record(client_id: str, job_id: str, s3_path: str) -> None:
                 "job_id": job_id,
                 "status": "PENDING_UPLOAD",
                 "s3_path": s3_path,
-                "created_at": datetime.now(timezone.utc).isoformat(),
+                "created_at": datetime.now(UTC).isoformat(),
                 "expires_at": expiration,
             },
             ConditionExpression="attribute_not_exists(client_id) AND attribute_not_exists(job_id)",

@@ -1,7 +1,7 @@
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/*.pyd
 .env
 .env.example
 .git
@@ -12,5 +12,6 @@ README.md
 tests/
 .coverage
 coverage.xml
-.pytest_cache/
-.ruff_cache/
+**/.pytest_cache/
+**/.ruff_cache/
+.venv/

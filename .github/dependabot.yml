@@ -14,8 +14,9 @@ updates:
       actions:
         patterns: ["*"]
 
-  - package-ecosystem: "pip"
+  - package-ecosystem: "uv"
     directories:
+      - "/"
       - "/agent-api"
       - "/agent-worker"
     schedule:
