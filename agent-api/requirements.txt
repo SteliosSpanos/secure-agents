@@ -1,5 +1,5 @@
 # Web Framework & Server
-fastapi==0.118.3
+fastapi==0.168.4
 uvicorn[standard]==0.37.0
 
 # AWS Integration
