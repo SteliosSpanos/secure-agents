@@ -14,7 +14,7 @@
 **Step 2: Deploy the application**
 
 1. In `terraform/terraform.tfvars`, set `profile`, `email` (for alerts) and `admin_principal_arns` (the IAM ARN you deploy with, or you lock yourself out of the tables).
-2. In `terraform/`, run `terraform init` and `terraform apply`.
+2. In `terraform/`, run `terraform init` and `terraform apply`. Confirm the subscription email from AWS, or no alarm reaches you.
 3. In GitHub, set the `AWS_ROLE_ARN` secret to the ARN of `GithubActionsRole`, then run the two deploy workflows to replace the placeholder images. In a fork, first change the repository name in `terraform/iam_github.tf`.
 
 **Good to know**
